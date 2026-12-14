@@ -149,8 +149,16 @@ def fetch_realtime_quotes(symbols: list[str], timeout: float = 6.0) -> dict[str,
     return out
 
 
-def backfill_signal_tracking(db: DuckDBManager = db_manager, lookback_days: int = 90) -> dict[str, int]:
-    """Backfill T+1 open validation, TP/SL hit dates & T+1/T+3/T+5 returns using daily_bars."""
+def backfill_signal_tracking(
+    db: DuckDBManager = db_manager,
+    lookback_days: int = 90,
+    force: bool = False,
+) -> dict[str, int]:
+    """Backfill T+1 open validation, TP/SL hit dates & T+1/T+3/T+5 returns using daily_bars.
+
+    Once a pick has hit take-profit (TP_HIT) or stop-loss (SL_HIT), it is frozen and
+    skipped on subsequent runs unless `force=True`.
+    """
     from app.engine.funnel import compute_take_profit
 
     with db.cursor() as cur:
@@ -160,7 +168,7 @@ def backfill_signal_tracking(db: DuckDBManager = db_manager, lookback_days: int 
         cutoff = max_row[0] - dt.timedelta(days=lookback_days)
         picks = cur.execute(
             """
-            SELECT trade_date, symbol, tags, close_at_signal, struct_stop, take_profit
+            SELECT trade_date, symbol, tags, close_at_signal, struct_stop, take_profit, exit_status
             FROM daily_picks
             WHERE trade_date >= ?
             ORDER BY trade_date DESC
@@ -171,7 +179,14 @@ def backfill_signal_tracking(db: DuckDBManager = db_manager, lookback_days: int 
         if not picks:
             return {"updated": 0}
 
-        symbols = sorted({p[1] for p in picks})
+        active_picks = [
+            p for p in picks
+            if force or p[6] not in ("TP_HIT", "SL_HIT")
+        ]
+        if not active_picks:
+            return {"updated": 0, "skipped_closed": len(picks)}
+
+        symbols = sorted({p[1] for p in active_picks})
         placeholders = ",".join(["?"] * len(symbols))
         bars_rows = cur.execute(
             f"""
@@ -190,7 +205,7 @@ def backfill_signal_tracking(db: DuckDBManager = db_manager, lookback_days: int 
 
     updates: list[tuple[Any, ...]] = []
     tp_only_updates: list[tuple[Any, ...]] = []
-    for sig_date, sym, tags, close_sig, struct_stop, take_profit in picks:
+    for sig_date, sym, tags, close_sig, struct_stop, take_profit, _old_exit in active_picks:
         tp = float(take_profit) if (take_profit is not None and take_profit > 0) else compute_take_profit(float(close_sig or 0.0), struct_stop, tags)
         sym_bars = bars_by_sym.get(sym, [])
         future15 = [b for b in sym_bars if b[0] > sig_date][:15]
@@ -293,7 +308,11 @@ def backfill_signal_tracking(db: DuckDBManager = db_manager, lookback_days: int 
                     updates,
                 )
 
-    return {"updated": len(updates), "tp_seeded": len(tp_only_updates)}
+    return {
+        "updated": len(updates),
+        "tp_seeded": len(tp_only_updates),
+        "skipped_closed": len(picks) - len(active_picks),
+    }
 
 
 def refresh_next_open_validation(

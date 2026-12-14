@@ -831,16 +831,22 @@ def get_tracking_overview(
         sig_px = it.get("close_at_signal")
         lat_px = it.pop("latest_close", None)
         lat_dt = it.pop("latest_bar_date", None)
-        ref_px = None
-        if it.get("live_price") is not None and (lat_dt is None or (it.get("next_trade_date") and it["next_trade_date"] > str(lat_dt))):
-            ref_px = it["live_price"]
-        elif lat_px is not None and lat_dt is not None and str(lat_dt) > (it.get("trade_date") or ""):
-            ref_px = lat_px
-        it["ret_since_signal"] = (
-            round((float(ref_px) / float(sig_px) - 1.0) * 100.0, 2)
-            if (ref_px is not None and sig_px and sig_px > 0)
-            else None
-        )
+        is_closed = it["exit_status"] in ("TP_HIT", "SL_HIT")
+        it["is_closed"] = is_closed
+        if is_closed:
+            # Freeze final realized return at the TP/SL exit; do not keep drifting with later prices
+            it["ret_since_signal"] = it.get("exit_ret")
+        else:
+            ref_px = None
+            if it.get("live_price") is not None and (lat_dt is None or (it.get("next_trade_date") and it["next_trade_date"] > str(lat_dt))):
+                ref_px = it["live_price"]
+            elif lat_px is not None and lat_dt is not None and str(lat_dt) > (it.get("trade_date") or ""):
+                ref_px = lat_px
+            it["ret_since_signal"] = (
+                round((float(ref_px) / float(sig_px) - 1.0) * 100.0, 2)
+                if (ref_px is not None and sig_px and sig_px > 0)
+                else None
+            )
         all_items.append(it)
 
     # Latest signal batch for morning open validation panel
@@ -879,8 +885,19 @@ def get_tracking_overview(
     tracked_exits = [x for x in hist if x["exit_status"] in ("TP_HIT", "SL_HIT", "HOLDING")]
     tp_hit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "TP_HIT")
     sl_hit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "SL_HIT")
+    holding_cnt = sum(1 for x in hist if not x["is_closed"])
     tp_hit_rate = round(tp_hit_cnt / len(tracked_exits) * 100.0, 1) if tracked_exits else None
     sl_hit_rate = round(sl_hit_cnt / len(tracked_exits) * 100.0, 1) if tracked_exits else None
+
+    closed_rets = [float(x["exit_ret"]) for x in hist if x["is_closed"] and x.get("exit_ret") is not None]
+    closed_avg_ret, closed_win_rate = _agg(closed_rets)
+    c_pos = [v for v in closed_rets if v > 0]
+    c_neg = [abs(v) for v in closed_rets if v <= 0]
+    closed_payoff = (
+        round((sum(c_pos) / len(c_pos)) / (sum(c_neg) / len(c_neg)), 2)
+        if (c_pos and c_neg)
+        else None
+    )
 
     return {
         "latest_validation": {
@@ -892,6 +909,11 @@ def get_tracking_overview(
             "total_picks": len(hist),
             "validated_count": sum(1 for x in hist if x["open_verdict"] != "PENDING"),
             "buy_ok_count": sum(1 for x in hist if x["open_verdict"] == "BUY_OK"),
+            "holding_count": holding_cnt,
+            "closed_count": len(closed_rets),
+            "closed_avg_ret": closed_avg_ret,
+            "closed_win_rate": closed_win_rate,
+            "closed_payoff": closed_payoff,
             "avg_ret_1d": avg1,
             "win_rate_1d": wr1,
             "avg_ret_3d": avg3,

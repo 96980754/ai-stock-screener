@@ -176,8 +176,8 @@
         <div class="head-left">
           <h2>📊 历史信号追踪成绩单</h2>
           <div class="mode-tabs">
-            <button class="m-tab" :class="{ active: historyMode === 'active5' }" @click="historyMode = 'active5'">
-              🔥 跟踪中(近5日)
+            <button class="m-tab" :class="{ active: historyMode === 'holding' }" @click="historyMode = 'holding'">
+              🔥 持有跟踪中 ({{ summary.holding_count ?? 0 }})
             </button>
             <button class="m-tab" :class="{ active: historyMode === 'grouped' }" @click="historyMode = 'grouped'">
               📅 按日归档
@@ -218,8 +218,8 @@
       <!-- KPI Cards -->
       <div class="kpi-grid num">
         <div class="kpi-card">
-          <span class="k">追踪样本 / 符合买点</span>
-          <span class="v">{{ summary.total_picks || 0 }} <small class="muted">/ {{ summary.buy_ok_count || 0 }} 笔</small></span>
+          <span class="k">持有跟踪 / 已结案</span>
+          <span class="v">{{ summary.holding_count ?? 0 }} <small class="muted">/ {{ summary.closed_count ?? 0 }} 笔</small></span>
         </div>
         <div class="kpi-card">
           <span class="k">T+1 胜率 / 均益</span>
@@ -234,9 +234,10 @@
           </span>
         </div>
         <div class="kpi-card">
-          <span class="k">T+5 胜率 / 均益</span>
-          <span class="v" :class="retCls(summary.avg_ret_5d)">
-            {{ fmtWr(summary.win_rate_5d) }} <small>({{ fmtPct(summary.avg_ret_5d) }})</small>
+          <span class="k">已结案均益 / 盈亏比</span>
+          <span class="v" :class="retCls(summary.closed_avg_ret)">
+            {{ fmtPct(summary.closed_avg_ret) }}
+            <small class="muted" v-if="summary.closed_payoff != null"> (W/L {{ summary.closed_payoff }})</small>
           </span>
         </div>
         <div class="kpi-card">
@@ -305,7 +306,7 @@
                     <th>T+1</th>
                     <th>T+3</th>
                     <th>T+5</th>
-                    <th>自侦测涨幅</th>
+                    <th>浮动 / 锁定收益</th>
                     <th>止盈/止损触发日</th>
                   </tr>
                 </thead>
@@ -314,6 +315,7 @@
                     v-for="row in grp.items"
                     :key="row.trade_date + '-' + row.symbol"
                     class="click-row"
+                    :class="{ 'is-closed-row': row.is_closed }"
                     @click="$emit('inspect-symbol', row.symbol)"
                   >
                     <td>
@@ -351,7 +353,10 @@
                     <td :class="retCls(row.ret_1d)">{{ fmtPct(row.ret_1d) }}</td>
                     <td :class="retCls(row.ret_3d)">{{ fmtPct(row.ret_3d) }}</td>
                     <td :class="retCls(row.ret_5d)">{{ fmtPct(row.ret_5d) }}</td>
-                    <td :class="retCls(row.ret_since_signal)">{{ fmtPct(row.ret_since_signal) }}</td>
+                    <td :class="retCls(row.ret_since_signal)">
+                      {{ fmtPct(row.ret_since_signal) }}
+                      <span v-if="row.is_closed" class="lock-tag" title="已达止盈/止损平仓，收益已锁定不再跟踪">已结案</span>
+                    </td>
                     <td>
                       <span v-if="row.exit_status === 'TP_HIT'" class="exit-tp">
                         🎯 {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
@@ -373,6 +378,7 @@
                 v-for="row in grp.items"
                 :key="'mh-' + row.trade_date + '-' + row.symbol"
                 class="m-card"
+                :class="{ 'is-closed-card': row.is_closed }"
                 @click="$emit('inspect-symbol', row.symbol)"
               >
                 <div class="mc-top">
@@ -412,7 +418,7 @@
                     <span class="v" :class="retCls(row.ret_5d)">{{ fmtPct(row.ret_5d) }}</span>
                   </div>
                   <div class="mc-cell">
-                    <span class="k">自侦测</span>
+                    <span class="k">{{ row.is_closed ? '结案收益' : '自侦测' }}</span>
                     <span class="v" :class="retCls(row.ret_since_signal)">{{ fmtPct(row.ret_since_signal) }}</span>
                   </div>
                 </div>
@@ -562,10 +568,8 @@ const displayHistory = computed(() => {
         (x.name || '').toLowerCase().includes(q),
     )
   }
-  if (historyMode.value === 'active5') {
-    const uniqDates = [...new Set(list.map((x) => x.trade_date))].slice(0, 5)
-    const set5 = new Set(uniqDates)
-    list = list.filter((x) => set5.has(x.trade_date))
+  if (historyMode.value === 'holding') {
+    list = list.filter((x) => !x.is_closed)
   }
   return list
 })
@@ -1098,6 +1102,18 @@ onMounted(loadData)
   font-size: 11px;
 }
 .exit-hold { color: #94a3b8; font-size: 11px; }
+.is-closed-row { opacity: 0.68; }
+.is-closed-card { opacity: 0.72; border-style: dashed; }
+.lock-tag {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(148, 163, 184, 0.16);
+  color: #94a3b8;
+}
 .stop-hit { color: #f87171; font-weight: 700; font-size: 11px; }
 .stop-ok { color: #34d399; font-size: 11px; }
 

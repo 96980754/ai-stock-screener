@@ -158,7 +158,25 @@ def test_backfill_and_tracking_api(tmp_path: Path):
         assert row2["exit_status"] == "TP_HIT"
         assert row2["exit_date"] == "2026-12-08"
         assert row2["exit_label"] == "2026/12/08 达止盈位"
+        assert row2["is_closed"] is True
         assert row2["exit_ret"] is not None and row2["exit_ret"] > 9.0
+        assert row2["ret_since_signal"] == row2["exit_ret"]  # locked to realized TP return
+
+        # Subsequent crash bar MUST NOT alter frozen closed trade
+        with mgr.transaction() as cur:
+            cur.execute(
+                """
+                INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount)
+                VALUES ('000001.SZ', ?, 9.0, 9.1, 8.0, 8.1, 1000000, 10000000)
+                """,
+                [dt.date(2026, 12, 9)],
+            )
+        res_frozen = backfill_signal_tracking(db=mgr, lookback_days=30)
+        assert res_frozen["skipped_closed"] >= 1
+        row3 = client.get("/api/tracking/overview", params={"days": 20, "tag": "N_PULLBACK"}).json()["history"][0]
+        assert row3["exit_status"] == "TP_HIT"
+        assert row3["exit_date"] == "2026-12-08"
+        assert row3["ret_since_signal"] == row2["exit_ret"]
     finally:
         db_mod.db_manager = old_db
         tracking_mod.db_manager = old_db
