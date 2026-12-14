@@ -137,8 +137,27 @@ def test_backfill_and_tracking_api(tmp_path: Path):
         assert abs(row["ret_3d"] - 4.95) < 0.05
         assert abs(row["ret_5d"] - 6.93) < 0.05
         assert abs(row["ret_since_signal"] - 8.0) < 0.05  # (10.8 / 10.0 - 1) * 100
+        assert row["take_profit"] == 11.1  # N_PULLBACK 2.2R on 0.5 risk -> 10.0 + 1.1 = 11.1
+        assert row["exit_status"] == "HOLDING"  # max high was 11.0 < 11.1, low never <= 9.5
+        assert row["exit_label"] == "持有中"
         assert row["hit_stop_5d"] is False
         assert data["summary"]["win_rate_5d"] == 100.0
+
+        # Now add a bar on 2026-12-08 that hits take_profit (11.1)
+        with mgr.transaction() as cur:
+            cur.execute(
+                """
+                INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount)
+                VALUES ('000001.SZ', ?, 10.8, 11.3, 10.7, 11.2, 1000000, 10000000)
+                """,
+                [dt.date(2026, 12, 8)],
+            )
+        backfill_signal_tracking(db=mgr, lookback_days=30)
+        row2 = client.get("/api/tracking/overview", params={"days": 20, "tag": "N_PULLBACK"}).json()["history"][0]
+        assert row2["exit_status"] == "TP_HIT"
+        assert row2["exit_date"] == "2026-12-08"
+        assert row2["exit_label"] == "2026/12/08 达止盈位"
+        assert row2["exit_ret"] is not None and row2["exit_ret"] > 9.0
     finally:
         db_mod.db_manager = old_db
         tracking_mod.db_manager = old_db

@@ -178,6 +178,7 @@ def get_signals(
                 p.bonus_score,
                 p.total_score,
                 p.struct_stop,
+                p.take_profit,
                 p.ret_1d,
                 p.ret_3d,
                 p.ret_5d,
@@ -456,7 +457,8 @@ def get_kline(
         if min_date and max_date:
             mk_rows = cur.execute(
                 """
-                SELECT trade_date, total_score, tags, reasons, close_at_signal, struct_stop, ret_1d, ret_3d, ret_5d
+                SELECT trade_date, total_score, tags, reasons, close_at_signal, struct_stop, take_profit,
+                       ret_1d, ret_3d, ret_5d, exit_status, exit_date, exit_ret
                 FROM daily_picks
                 WHERE symbol = ? AND trade_date BETWEEN ? AND ?
                 ORDER BY trade_date ASC
@@ -467,6 +469,7 @@ def get_kline(
             for r in mk_rows:
                 mk = dict(zip(mk_cols, r))
                 mk["trade_date"] = str(mk["trade_date"])
+                mk["exit_date"] = str(mk["exit_date"]) if mk.get("exit_date") else None
                 mk["tags"] = _parse_json(mk["tags"], [])
                 mk["reasons"] = _parse_json(mk["reasons"], [])
                 signal_markers.append(mk)
@@ -737,6 +740,7 @@ def _format_tracking_row(cols: list[str], row: tuple) -> dict[str, Any]:
     it = dict(zip(cols, row))
     it["trade_date"] = str(it["trade_date"]) if it.get("trade_date") else None
     it["next_trade_date"] = str(it["next_trade_date"]) if it.get("next_trade_date") else None
+    it["exit_date"] = str(it["exit_date"]) if it.get("exit_date") else None
     it["live_updated_at"] = it["live_updated_at"].isoformat() if it.get("live_updated_at") else None
     it["tags"] = _parse_json(it.get("tags"), [])
     it["open_verdict"] = it.get("open_verdict") or "PENDING"
@@ -744,6 +748,18 @@ def _format_tracking_row(cols: list[str], row: tuple) -> dict[str, Any]:
     style_code, style_label = classify_open_style(it.get("next_open_pct"))
     it["open_style"] = style_code
     it["open_style_label"] = style_label
+
+    ex_st = it.get("exit_status") or ("PENDING" if it["next_trade_date"] is None else "HOLDING")
+    it["exit_status"] = ex_st
+    ex_d_slash = it["exit_date"].replace("-", "/") if it["exit_date"] else None
+    if ex_st == "TP_HIT" and ex_d_slash:
+        it["exit_label"] = f"{ex_d_slash} 达止盈位"
+    elif ex_st == "SL_HIT" and ex_d_slash:
+        it["exit_label"] = f"{ex_d_slash} 达止损位"
+    elif ex_st == "HOLDING":
+        it["exit_label"] = "持有中"
+    else:
+        it["exit_label"] = "待开盘"
     return it
 
 
@@ -792,10 +808,11 @@ def get_tracking_overview(
             )
             SELECT
                 p.trade_date, p.symbol, s.name, s.sector_name,
-                p.tags, p.total_score, p.close_at_signal, p.struct_stop,
+                p.tags, p.total_score, p.close_at_signal, p.struct_stop, p.take_profit,
                 p.next_trade_date, p.next_open, p.next_open_pct,
                 p.open_verdict, p.open_verdict_reason, p.open_stop_dist_pct,
                 p.ret_1d, p.ret_3d, p.ret_5d, p.max_up_5d, p.hit_stop_5d,
+                p.exit_status, p.exit_date, p.exit_ret,
                 p.live_price, p.live_pct, p.live_updated_at,
                 lb.latest_close, lb.latest_bar_date
             FROM daily_picks p
@@ -859,6 +876,11 @@ def get_tracking_overview(
     avg3, wr3 = _agg(r3_vals)
     avg5, wr5 = _agg(r5_vals)
     hit_stop_rate = round(sum(1 for s in stop_vals if s) / len(stop_vals) * 100.0, 1) if stop_vals else None
+    tracked_exits = [x for x in hist if x["exit_status"] in ("TP_HIT", "SL_HIT", "HOLDING")]
+    tp_hit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "TP_HIT")
+    sl_hit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "SL_HIT")
+    tp_hit_rate = round(tp_hit_cnt / len(tracked_exits) * 100.0, 1) if tracked_exits else None
+    sl_hit_rate = round(sl_hit_cnt / len(tracked_exits) * 100.0, 1) if tracked_exits else None
 
     return {
         "latest_validation": {
@@ -877,6 +899,10 @@ def get_tracking_overview(
             "avg_ret_5d": avg5,
             "win_rate_5d": wr5,
             "hit_stop_rate": hit_stop_rate,
+            "tp_hit_count": tp_hit_cnt,
+            "sl_hit_count": sl_hit_cnt,
+            "tp_hit_rate": tp_hit_rate,
+            "sl_hit_rate": sl_hit_rate,
         },
         "history": hist,
     }

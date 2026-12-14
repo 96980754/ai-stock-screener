@@ -45,7 +45,7 @@
                 <th>标的</th>
                 <th>策略</th>
                 <th>信号收盘</th>
-                <th>结构止损价</th>
+                <th>止损位 / 止盈位</th>
                 <th>次日开盘 (竞价%)</th>
                 <th>开盘形态</th>
                 <th>实时价</th>
@@ -71,11 +71,17 @@
                 </td>
                 <td>{{ fmtNum(row.close_at_signal) }}</td>
                 <td>
-                  <span v-if="row.struct_stop != null" class="stop-price-pill">
-                    🛑 {{ fmtNum(row.struct_stop) }}
-                    <small v-if="row.close_at_signal">(-{{ ((row.close_at_signal - row.struct_stop) / row.close_at_signal * 100).toFixed(1) }}%)</small>
-                  </span>
-                  <span v-else class="muted">--</span>
+                  <div class="level-pair">
+                    <span v-if="row.struct_stop != null" class="stop-price-pill">
+                      🛑 {{ fmtNum(row.struct_stop) }}
+                      <small v-if="row.close_at_signal">(-{{ ((row.close_at_signal - row.struct_stop) / row.close_at_signal * 100).toFixed(1) }}%)</small>
+                    </span>
+                    <span v-if="row.take_profit != null" class="tp-price-pill">
+                      🎯 {{ fmtNum(row.take_profit) }}
+                      <small v-if="row.close_at_signal">(+{{ ((row.take_profit - row.close_at_signal) / row.close_at_signal * 100).toFixed(1) }}%)</small>
+                    </span>
+                    <span v-if="row.struct_stop == null && row.take_profit == null" class="muted">--</span>
+                  </div>
                 </td>
                 <td>
                   <template v-if="row.next_open != null">
@@ -134,7 +140,9 @@
               </span>
               <span v-if="row.struct_stop != null" class="stop-price-pill">
                 🛑 止损 {{ fmtNum(row.struct_stop) }}
-                <small v-if="row.close_at_signal">(-{{ ((row.close_at_signal - row.struct_stop) / row.close_at_signal * 100).toFixed(1) }}%)</small>
+              </span>
+              <span v-if="row.take_profit != null" class="tp-price-pill">
+                🎯 止盈 {{ fmtNum(row.take_profit) }}
               </span>
             </div>
             <div class="mc-grid num">
@@ -232,8 +240,12 @@
           </span>
         </div>
         <div class="kpi-card">
-          <span class="k">5日触及止损率</span>
-          <span class="v">{{ summary.hit_stop_rate != null ? summary.hit_stop_rate.toFixed(1) + '%' : '--' }}</span>
+          <span class="k">达止盈率 / 达止损率</span>
+          <span class="v">
+            <span class="tp-txt">🎯 {{ summary.tp_hit_rate != null ? summary.tp_hit_rate.toFixed(1) + '%' : '--' }}</span>
+            <small class="muted"> / </small>
+            <span class="sl-txt">🛑 {{ summary.sl_hit_rate != null ? summary.sl_hit_rate.toFixed(1) + '%' : '--' }}</span>
+          </span>
         </div>
       </div>
 
@@ -257,7 +269,8 @@
               <strong class="dh-date num">{{ grp.date }}</strong>
               <span class="dh-cnt num">{{ grp.items.length }} 只</span>
               <span v-if="grp.buyOk > 0" class="pill pill-ok">🟢 {{ grp.buyOk }}买点</span>
-              <span v-if="grp.stopCnt > 0" class="pill pill-bad">🛑 {{ grp.stopCnt }}止损</span>
+              <span v-if="grp.tpCnt > 0" class="pill pill-tp">🎯 {{ grp.tpCnt }}止盈</span>
+              <span v-if="grp.slCnt > 0" class="pill pill-bad">🛑 {{ grp.slCnt }}止损</span>
             </div>
             <div class="dh-stats num">
               <span v-if="grp.avg1 != null">
@@ -285,7 +298,7 @@
                     <th>标的</th>
                     <th>策略</th>
                     <th>信号收盘</th>
-                    <th>结构止损价</th>
+                    <th>止损 / 止盈位</th>
                     <th>T+1 开盘</th>
                     <th>开盘形态</th>
                     <th>判定</th>
@@ -293,7 +306,7 @@
                     <th>T+3</th>
                     <th>T+5</th>
                     <th>自侦测涨幅</th>
-                    <th>止损状态</th>
+                    <th>止盈/止损触发日</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -314,11 +327,11 @@
                     </td>
                     <td>{{ fmtNum(row.close_at_signal) }}</td>
                     <td>
-                      <span v-if="row.struct_stop != null" class="stop-price-pill">
-                        🛑 {{ fmtNum(row.struct_stop) }}
-                        <small v-if="row.close_at_signal">(-{{ ((row.close_at_signal - row.struct_stop) / row.close_at_signal * 100).toFixed(1) }}%)</small>
-                      </span>
-                      <span v-else class="muted">--</span>
+                      <div class="level-pair">
+                        <span v-if="row.struct_stop != null" class="stop-price-pill">🛑 {{ fmtNum(row.struct_stop) }}</span>
+                        <span v-if="row.take_profit != null" class="tp-price-pill">🎯 {{ fmtNum(row.take_profit) }}</span>
+                        <span v-if="row.struct_stop == null && row.take_profit == null" class="muted">--</span>
+                      </div>
                     </td>
                     <td>
                       <template v-if="row.next_open != null">
@@ -340,9 +353,14 @@
                     <td :class="retCls(row.ret_5d)">{{ fmtPct(row.ret_5d) }}</td>
                     <td :class="retCls(row.ret_since_signal)">{{ fmtPct(row.ret_since_signal) }}</td>
                     <td>
-                      <span v-if="row.hit_stop_5d === true" class="stop-hit">🛑 触及</span>
-                      <span v-else-if="row.hit_stop_5d === false" class="stop-ok">✅ 完好</span>
-                      <span v-else class="muted">--</span>
+                      <span v-if="row.exit_status === 'TP_HIT'" class="exit-tp">
+                        🎯 {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
+                      </span>
+                      <span v-else-if="row.exit_status === 'SL_HIT'" class="exit-sl">
+                        🛑 {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
+                      </span>
+                      <span v-else-if="row.exit_status === 'HOLDING'" class="exit-hold">⏳ 持有中</span>
+                      <span v-else class="muted">待开盘</span>
                     </td>
                   </tr>
                 </tbody>
@@ -373,8 +391,12 @@
                   <span v-if="row.struct_stop != null" class="stop-price-pill">
                     🛑 {{ fmtNum(row.struct_stop) }}
                   </span>
-                  <span v-if="row.hit_stop_5d === true" class="stop-hit">破止损</span>
-                  <span v-else-if="row.hit_stop_5d === false" class="stop-ok">完好</span>
+                  <span v-if="row.take_profit != null" class="tp-price-pill">
+                    🎯 {{ fmtNum(row.take_profit) }}
+                  </span>
+                  <span v-if="row.exit_status === 'TP_HIT'" class="exit-tp">🎯 {{ row.exit_label }}</span>
+                  <span v-else-if="row.exit_status === 'SL_HIT'" class="exit-sl">🛑 {{ row.exit_label }}</span>
+                  <span v-else-if="row.exit_status === 'HOLDING'" class="exit-hold">⏳ 持有中</span>
                 </div>
                 <div class="mc-ret-grid num">
                   <div class="mc-cell">
@@ -409,7 +431,7 @@
               <th>标的</th>
               <th>策略</th>
               <th>信号收盘</th>
-              <th>结构止损价</th>
+              <th>止损 / 止盈位</th>
               <th>T+1 开盘</th>
               <th>开盘形态</th>
               <th>开盘判定</th>
@@ -417,7 +439,7 @@
               <th>T+3</th>
               <th>T+5</th>
               <th>自侦测涨幅</th>
-              <th>止损状态</th>
+              <th>止盈/止损触发日</th>
             </tr>
           </thead>
           <tbody>
@@ -439,10 +461,11 @@
               </td>
               <td>{{ fmtNum(row.close_at_signal) }}</td>
               <td>
-                <span v-if="row.struct_stop != null" class="stop-price-pill">
-                  🛑 {{ fmtNum(row.struct_stop) }}
-                </span>
-                <span v-else class="muted">--</span>
+                <div class="level-pair">
+                  <span v-if="row.struct_stop != null" class="stop-price-pill">🛑 {{ fmtNum(row.struct_stop) }}</span>
+                  <span v-if="row.take_profit != null" class="tp-price-pill">🎯 {{ fmtNum(row.take_profit) }}</span>
+                  <span v-if="row.struct_stop == null && row.take_profit == null" class="muted">--</span>
+                </div>
               </td>
               <td>
                 <template v-if="row.next_open != null">
@@ -464,9 +487,14 @@
               <td :class="retCls(row.ret_5d)">{{ fmtPct(row.ret_5d) }}</td>
               <td :class="retCls(row.ret_since_signal)">{{ fmtPct(row.ret_since_signal) }}</td>
               <td>
-                <span v-if="row.hit_stop_5d === true" class="stop-hit">🛑 触及</span>
-                <span v-else-if="row.hit_stop_5d === false" class="stop-ok">✅ 完好</span>
-                <span v-else class="muted">--</span>
+                <span v-if="row.exit_status === 'TP_HIT'" class="exit-tp">
+                  🎯 {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
+                </span>
+                <span v-else-if="row.exit_status === 'SL_HIT'" class="exit-sl">
+                  🛑 {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
+                </span>
+                <span v-else-if="row.exit_status === 'HOLDING'" class="exit-hold">⏳ 持有中</span>
+                <span v-else class="muted">待开盘</span>
               </td>
             </tr>
           </tbody>
@@ -561,7 +589,8 @@ const groupedHistory = computed(() => {
       date,
       items,
       buyOk: items.filter((x) => x.open_verdict === 'BUY_OK').length,
-      stopCnt: items.filter((x) => x.hit_stop_5d === true).length,
+      tpCnt: items.filter((x) => x.exit_status === 'TP_HIT').length,
+      slCnt: items.filter((x) => x.exit_status === 'SL_HIT').length,
       avg1: avgOf('ret_1d'),
       wr1,
       avg3: avgOf('ret_3d'),
@@ -771,6 +800,7 @@ onMounted(loadData)
   font-weight: 700;
 }
 .pill-ok { background: rgba(16, 185, 129, 0.15); color: #34d399; }
+.pill-tp { background: rgba(239, 68, 68, 0.14); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.35); }
 .pill-watch { background: rgba(245, 158, 11, 0.15); color: #fbbf24; }
 .pill-bad { background: rgba(239, 68, 68, 0.15); color: #f87171; }
 .pill-wait { background: rgba(148, 163, 184, 0.14); color: #cbd5e1; }
@@ -1033,6 +1063,41 @@ onMounted(loadData)
   font-size: 11px;
 }
 .stop-price-pill small { color: #f87171; font-weight: 500; margin-left: 2px; }
+.tp-price-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  color: #a7f3d0;
+  font-weight: 700;
+  font-size: 11px;
+}
+.tp-price-pill small { color: #6ee7b7; font-weight: 500; margin-left: 2px; }
+.level-pair { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.tp-txt { color: #f87171; }
+.sl-txt { color: #34d399; }
+.exit-tp {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(239, 68, 68, 0.16);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  font-weight: 700;
+  font-size: 11px;
+}
+.exit-sl {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  color: #6ee7b7;
+  font-weight: 700;
+  font-size: 11px;
+}
+.exit-hold { color: #94a3b8; font-size: 11px; }
 .stop-hit { color: #f87171; font-weight: 700; font-size: 11px; }
 .stop-ok { color: #34d399; font-size: 11px; }
 

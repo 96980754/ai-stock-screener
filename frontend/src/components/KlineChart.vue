@@ -22,7 +22,20 @@
           <span class="stop-dist" v-if="stopDistPct != null">
             (距现价 {{ stopDistPct >= 0 ? '-' : '+' }}{{ Math.abs(stopDistPct).toFixed(1) }}%)
           </span>
-          <span class="copied-tip" v-if="copied">已复制</span>
+          <span class="copied-tip" v-if="copied === 'stop'">已复制</span>
+        </div>
+        <div
+          class="tp-banner"
+          v-if="effectiveTp"
+          @click="copyPrice(effectiveTp, 'tp')"
+          :title="'点击复制目标止盈价 ' + effectiveTp.toFixed(2)"
+        >
+          <span>🎯 目标止盈</span>
+          <strong class="tp-val">{{ effectiveTp.toFixed(2) }}</strong>
+          <span class="tp-dist" v-if="tpDistPct != null">
+            (距现价 {{ tpDistPct >= 0 ? '+' : '-' }}{{ Math.abs(tpDistPct).toFixed(1) }}%)
+          </span>
+          <span class="copied-tip" v-if="copied === 'tp'">已复制</span>
         </div>
         <div class="fsm-pill" v-if="fsm" :class="'fsm-' + (fsm.fsm_20_60 || 'chop').toLowerCase()" :title="`短波段EMA12/50: ${fsm.fsm_12_50} | 大周期EMA20/60: ${fsm.fsm_20_60}`">
           <span>{{ fsmLabel(fsm.fsm_20_60) }}</span>
@@ -72,15 +85,24 @@ const props = defineProps({
   signalMarkers: { type: Array, default: () => [] },
   fsm: { type: Object, default: null },
   structStop: { type: Number, default: null },
+  takeProfit: { type: Number, default: null },
 })
 
-const copied = ref(false)
+const copied = ref('')
 const activeMarker = ref(null)
 
 const effectiveStop = computed(() => {
   if (props.structStop != null && props.structStop > 0) return Number(props.structStop)
   if (activeMarker.value?.struct_stop != null && activeMarker.value.struct_stop > 0) {
     return Number(activeMarker.value.struct_stop)
+  }
+  return null
+})
+
+const effectiveTp = computed(() => {
+  if (props.takeProfit != null && props.takeProfit > 0) return Number(props.takeProfit)
+  if (activeMarker.value?.take_profit != null && activeMarker.value.take_profit > 0) {
+    return Number(activeMarker.value.take_profit)
   }
   return null
 })
@@ -92,13 +114,24 @@ const stopDistPct = computed(() => {
   return ((lastClose - effectiveStop.value) / lastClose) * 100
 })
 
-async function copyStopPrice() {
-  if (!effectiveStop.value) return
+const tpDistPct = computed(() => {
+  if (!effectiveTp.value || !props.bars?.length) return null
+  const lastClose = Number(props.bars[props.bars.length - 1]?.close || 0)
+  if (lastClose <= 0) return null
+  return ((effectiveTp.value - lastClose) / lastClose) * 100
+})
+
+async function copyPrice(val, tag) {
+  if (!val) return
   try {
-    await navigator.clipboard.writeText(effectiveStop.value.toFixed(2))
-    copied.value = true
-    setTimeout(() => { copied.value = false }, 1200)
+    await navigator.clipboard.writeText(val.toFixed(2))
+    copied.value = tag
+    setTimeout(() => { copied.value = '' }, 1200)
   } catch { /* ignore clipboard errors */ }
+}
+
+function copyStopPrice() {
+  return copyPrice(effectiveStop.value, 'stop')
 }
 
 function fsmLabel(st) {
@@ -151,29 +184,53 @@ function buildOptions() {
     }
   }).filter(Boolean)
 
-  const stopLine = effectiveStop.value
-    ? {
-        silent: true,
-        symbol: ['none', 'none'],
-        lineStyle: { color: '#ff4d4f', width: 1.6, type: 'dashed' },
-        label: {
-          show: true,
-          position: 'insideEndTop',
-          formatter: () => {
-            const distStr = stopDistPct.value != null
-              ? ` (${stopDistPct.value >= 0 ? '-' : '+'}${Math.abs(stopDistPct.value).toFixed(1)}%)`
-              : ''
-            return `🛑 止损 ${effectiveStop.value.toFixed(2)}${distStr}`
-          },
-          color: '#fff',
-          backgroundColor: '#dc2626dd',
-          padding: [2, 6],
-          borderRadius: 3,
-          fontSize: 11,
-          fontWeight: 'bold',
+  const lineItems = []
+  if (effectiveStop.value) {
+    lineItems.push({
+      yAxis: effectiveStop.value,
+      lineStyle: { color: '#ff4d4f', width: 1.6, type: 'dashed' },
+      label: {
+        show: true,
+        position: 'insideEndBottom',
+        formatter: () => {
+          const distStr = stopDistPct.value != null
+            ? ` (${stopDistPct.value >= 0 ? '-' : '+'}${Math.abs(stopDistPct.value).toFixed(1)}%)`
+            : ''
+          return `🛑 止损 ${effectiveStop.value.toFixed(2)}${distStr}`
         },
-        data: [{ yAxis: effectiveStop.value }],
-      }
+        color: '#fff',
+        backgroundColor: '#dc2626dd',
+        padding: [2, 6],
+        borderRadius: 3,
+        fontSize: 11,
+        fontWeight: 'bold',
+      },
+    })
+  }
+  if (effectiveTp.value) {
+    lineItems.push({
+      yAxis: effectiveTp.value,
+      lineStyle: { color: '#10b981', width: 1.6, type: 'dashed' },
+      label: {
+        show: true,
+        position: 'insideEndTop',
+        formatter: () => {
+          const distStr = tpDistPct.value != null
+            ? ` (${tpDistPct.value >= 0 ? '+' : '-'}${Math.abs(tpDistPct.value).toFixed(1)}%)`
+            : ''
+          return `🎯 止盈 ${effectiveTp.value.toFixed(2)}${distStr}`
+        },
+        color: '#052e16',
+        backgroundColor: '#34d399ee',
+        padding: [2, 6],
+        borderRadius: 3,
+        fontSize: 11,
+        fontWeight: 'bold',
+      },
+    })
+  }
+  const stopLine = lineItems.length
+    ? { silent: true, symbol: ['none', 'none'], data: lineItems }
     : undefined
 
   const mainOption = {
@@ -265,7 +322,7 @@ function initCharts() {
   if (macdChartRef.value && !macdChart) macdChart = echarts.init(macdChartRef.value, 'dark')
 }
 
-watch(() => [props.bars, props.signalMarkers, props.structStop], async () => {
+watch(() => [props.bars, props.signalMarkers, props.structStop, props.takeProfit], async () => {
   await nextTick()
   initCharts()
   renderCharts()
@@ -335,6 +392,23 @@ onUnmounted(() => {
 .stop-banner:hover { background: rgba(220, 38, 38, 0.34); }
 .stop-val { color: #ff6b6b; font-size: 13px; font-weight: 800; }
 .stop-dist { color: #fca5a5; font-size: 11px; }
+.tp-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  padding: 2px 9px;
+  border-radius: 4px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  color: #a7f3d0;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: background 0.15s;
+}
+.tp-banner:hover { background: rgba(16, 185, 129, 0.3); }
+.tp-val { color: #34d399; font-size: 13px; font-weight: 800; }
+.tp-dist { color: #6ee7b7; font-size: 11px; }
 .copied-tip { font-size: 10px; background: #10b981; color: #052e16; padding: 0 4px; border-radius: 3px; font-weight: 700; }
 .fsm-pill {
   display: inline-flex;

@@ -73,6 +73,34 @@ def _clamp_struct_stop(
     return round(min(upper, max(lower, raw_stop)), 3)
 
 
+def compute_take_profit(
+    close: float,
+    struct_stop: float | None,
+    tags: list[str] | str | None = None,
+) -> float:
+    """Compute target take-profit price from structural risk (1.8R for DIV_BOTTOM, 2.2R for N_PULLBACK)."""
+    if close <= 0:
+        return 0.0
+    if isinstance(tags, str):
+        try:
+            tag_list = json.loads(tags)
+        except Exception:
+            tag_list = [tags]
+    else:
+        tag_list = list(tags or [])
+
+    is_pullback = "N_PULLBACK" in tag_list
+    risk = (close - struct_stop) if (struct_stop and 0 < struct_stop < close) else close * 0.04
+    risk = max(risk, close * 0.025)
+    if is_pullback:
+        raw_tp = close + 2.2 * risk
+        lo, hi = 1.06, 1.12
+    else:
+        raw_tp = close + 1.8 * risk
+        lo, hi = 1.05, 1.10
+    return round(min(close * hi, max(close * lo, raw_tp)), 3)
+
+
 def backfill_forward_returns(trade_date: dt.date, db: DuckDBManager = db_manager) -> int:
     """Update ret_1d / ret_3d / ret_5d on historical daily_picks using subsequent bars."""
     sql = """
@@ -408,6 +436,7 @@ def run_screening_funnel(
             "total_score": total_score,
             "close_at_signal": round(close, 3),
             "struct_stop": struct_stop,
+            "take_profit": compute_take_profit(close, struct_stop, matched_tags),
             "ret_1d": None,
             "ret_3d": None,
             "ret_5d": None,
@@ -453,12 +482,12 @@ def run_screening_funnel(
                 INSERT INTO daily_picks (
                     trade_date, symbol, funnel_stage, is_bypass_trend, is_tradable,
                     tags, reasons, base_score, bonus_score, total_score,
-                    close_at_signal, struct_stop, ret_1d, ret_3d, ret_5d
+                    close_at_signal, struct_stop, take_profit, ret_1d, ret_3d, ret_5d
                 )
                 SELECT
                     trade_date, symbol, funnel_stage, is_bypass_trend, is_tradable,
                     tags, reasons, base_score, bonus_score, total_score,
-                    close_at_signal, struct_stop, ret_1d, ret_3d, ret_5d
+                    close_at_signal, struct_stop, take_profit, ret_1d, ret_3d, ret_5d
                 FROM tmp_picks
             """)
             cur.unregister("tmp_picks")

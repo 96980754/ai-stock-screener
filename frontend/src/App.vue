@@ -44,6 +44,7 @@
           :signal-markers="klineData?.signal_markers || []"
           :fsm="klineData?.fsm || null"
           :struct-stop="currentStructStop"
+          :take-profit="currentTakeProfit"
           @toggle-favorite="onToggleFavorite"
         />
         <JournalPanel
@@ -179,6 +180,19 @@ const currentStructStop = computed(() => {
     if (last.struct_stop != null) return last.struct_stop
   }
   return item?.struct_stop || null
+})
+
+const currentTakeProfit = computed(() => {
+  const item = signalItems.value[selectedIdx.value]
+  if (item && item.symbol === klineData.value?.stock?.symbol && item.take_profit != null) {
+    return item.take_profit
+  }
+  const markers = klineData.value?.signal_markers || []
+  if (markers.length) {
+    const last = markers[markers.length - 1]
+    if (last.take_profit != null) return last.take_profit
+  }
+  return item?.take_profit || null
 })
 
 async function loadSentiment() {

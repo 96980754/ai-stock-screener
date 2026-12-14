@@ -143,7 +143,9 @@ def fetch_realtime_quotes(symbols: list[str], timeout: float = 6.0) -> dict[str,
 
 
 def backfill_signal_tracking(db: DuckDBManager = db_manager, lookback_days: int = 90) -> dict[str, int]:
-    """Backfill T+1 open validation & T+1/T+3/T+5 realistic returns (from T+1 open) using daily_bars."""
+    """Backfill T+1 open validation, TP/SL hit dates & T+1/T+3/T+5 returns using daily_bars."""
+    from app.engine.funnel import compute_take_profit
+
     with db.cursor() as cur:
         max_row = cur.execute("SELECT MAX(trade_date) FROM daily_picks").fetchone()
         if not max_row or max_row[0] is None:
@@ -151,7 +153,7 @@ def backfill_signal_tracking(db: DuckDBManager = db_manager, lookback_days: int 
         cutoff = max_row[0] - dt.timedelta(days=lookback_days)
         picks = cur.execute(
             """
-            SELECT trade_date, symbol, close_at_signal, struct_stop
+            SELECT trade_date, symbol, tags, close_at_signal, struct_stop, take_profit
             FROM daily_picks
             WHERE trade_date >= ?
             ORDER BY trade_date DESC
@@ -180,12 +182,17 @@ def backfill_signal_tracking(db: DuckDBManager = db_manager, lookback_days: int 
         bars_by_sym.setdefault(sym, []).append((td, float(op), float(hi), float(lo), float(cl)))
 
     updates: list[tuple[Any, ...]] = []
-    for sig_date, sym, close_sig, struct_stop in picks:
+    tp_only_updates: list[tuple[Any, ...]] = []
+    for sig_date, sym, tags, close_sig, struct_stop, take_profit in picks:
+        tp = float(take_profit) if (take_profit is not None and take_profit > 0) else compute_take_profit(float(close_sig or 0.0), struct_stop, tags)
         sym_bars = bars_by_sym.get(sym, [])
-        future = [b for b in sym_bars if b[0] > sig_date][:5]
-        if not future:
+        future15 = [b for b in sym_bars if b[0] > sig_date][:15]
+        if not future15:
+            if take_profit is None and tp > 0:
+                tp_only_updates.append((tp, "PENDING", sig_date, sym))
             continue
 
+        future = future15[:5]
         t1_date, t1_open, _, _, t1_close = future[0]
         verdict, reason, open_pct, stop_dist_pct = classify_open_verdict(close_sig, struct_stop, t1_open)
 
@@ -200,7 +207,36 @@ def backfill_signal_tracking(db: DuckDBManager = db_manager, lookback_days: int 
             else None
         )
 
+        # Simulate chronological TP / SL trigger respecting A-share T+1 (sellable from idx >= 1)
+        exit_status = "HOLDING"
+        exit_date: dt.date | None = None
+        exit_ret: float | None = None
+        if t1_open > 0:
+            for idx in range(1, len(future15)):
+                b_date, bo, bh, bl, _ = future15[idx]
+                if struct_stop and struct_stop > 0 and bo <= struct_stop:
+                    exit_status = "SL_HIT"
+                    exit_date = b_date
+                    exit_ret = round((bo / t1_open - 1.0) * 100.0, 2)
+                    break
+                if tp > 0 and bo >= tp:
+                    exit_status = "TP_HIT"
+                    exit_date = b_date
+                    exit_ret = round((bo / t1_open - 1.0) * 100.0, 2)
+                    break
+                if struct_stop and struct_stop > 0 and bl <= struct_stop:
+                    exit_status = "SL_HIT"
+                    exit_date = b_date
+                    exit_ret = round((struct_stop / t1_open - 1.0) * 100.0, 2)
+                    break
+                if tp > 0 and bh >= tp:
+                    exit_status = "TP_HIT"
+                    exit_date = b_date
+                    exit_ret = round((tp / t1_open - 1.0) * 100.0, 2)
+                    break
+
         updates.append((
+            tp,
             t1_date,
             t1_open,
             open_pct,
@@ -212,32 +248,45 @@ def backfill_signal_tracking(db: DuckDBManager = db_manager, lookback_days: int 
             ret_5d,
             max_up_5d,
             hit_stop_5d,
+            exit_status,
+            exit_date,
+            exit_ret,
             sig_date,
             sym,
         ))
 
-    if updates:
+    if updates or tp_only_updates:
         with db.transaction() as cur:
-            cur.executemany(
-                """
-                UPDATE daily_picks
-                SET next_trade_date = ?,
-                    next_open = ?,
-                    next_open_pct = ?,
-                    open_verdict = ?,
-                    open_verdict_reason = ?,
-                    open_stop_dist_pct = ?,
-                    ret_1d = ?,
-                    ret_3d = ?,
-                    ret_5d = ?,
-                    max_up_5d = ?,
-                    hit_stop_5d = ?
-                WHERE trade_date = ? AND symbol = ?
-                """,
-                updates,
-            )
+            if tp_only_updates:
+                cur.executemany(
+                    "UPDATE daily_picks SET take_profit = ?, exit_status = COALESCE(exit_status, ?) WHERE trade_date = ? AND symbol = ?",
+                    tp_only_updates,
+                )
+            if updates:
+                cur.executemany(
+                    """
+                    UPDATE daily_picks
+                    SET take_profit = ?,
+                        next_trade_date = ?,
+                        next_open = ?,
+                        next_open_pct = ?,
+                        open_verdict = ?,
+                        open_verdict_reason = ?,
+                        open_stop_dist_pct = ?,
+                        ret_1d = ?,
+                        ret_3d = ?,
+                        ret_5d = ?,
+                        max_up_5d = ?,
+                        hit_stop_5d = ?,
+                        exit_status = ?,
+                        exit_date = ?,
+                        exit_ret = ?
+                    WHERE trade_date = ? AND symbol = ?
+                    """,
+                    updates,
+                )
 
-    return {"updated": len(updates)}
+    return {"updated": len(updates), "tp_seeded": len(tp_only_updates)}
 
 
 def refresh_next_open_validation(

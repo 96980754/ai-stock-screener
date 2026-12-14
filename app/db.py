@@ -51,6 +51,7 @@ class DuckDBManager:
                 self._conn.execute(sql)
             for col_def in (
                 "struct_stop DOUBLE",
+                "take_profit DOUBLE",
                 "next_trade_date DATE",
                 "next_open DOUBLE",
                 "next_open_pct DOUBLE",
@@ -59,6 +60,9 @@ class DuckDBManager:
                 "open_stop_dist_pct DOUBLE",
                 "max_up_5d DOUBLE",
                 "hit_stop_5d BOOLEAN",
+                "exit_status VARCHAR",
+                "exit_date DATE",
+                "exit_ret DOUBLE",
                 "live_price DOUBLE",
                 "live_pct DOUBLE",
                 "live_updated_at TIMESTAMP",
