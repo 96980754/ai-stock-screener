@@ -520,7 +520,7 @@ const tagFilter = ref('ALL')
 const verdictFilter = ref('ALL')
 const openStyleFilter = ref('ALL')
 const latestExpanded = ref(true)
-const latestOnlyBuyOk = ref(true)
+const latestOnlyBuyOk = ref(false)
 const historyMode = ref('grouped') // 'holding' | 'grouped' | 'flat'
 const searchQuery = ref('')
 const expandedDays = ref({})
@@ -656,7 +656,6 @@ async function loadData() {
     summary.value = data.summary || {}
     history.value = data.history || []
     const buyOkCnt = latest.value.counts?.BUY_OK || 0
-    latestOnlyBuyOk.value = buyOkCnt > 0
     emit('buy-ok-change', buyOkCnt)
     initDefaultExpanded()
   } finally {
@@ -1158,12 +1157,15 @@ onMounted(loadData)
 .empty { padding: 26px; text-align: center; color: #64748b; }
 
 /* Mobile Card Layout */
-.mobile-only { display: none; }
-
 .mobile-cards {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* Must come AFTER .mobile-cards so desktop never renders duplicate mobile cards */
+.mobile-only {
+  display: none !important;
 }
 
 .m-card {
@@ -1229,8 +1231,8 @@ onMounted(loadData)
     gap: 10px;
   }
   .panel { padding: 11px 11px; }
-  .desktop-only { display: none; }
-  .mobile-only { display: flex; }
+  .desktop-only { display: none !important; }
+  .mobile-only { display: flex !important; }
   .flt-input { width: 100%; }
   .filters { width: 100%; }
   .flt-sel { flex: 1; }
