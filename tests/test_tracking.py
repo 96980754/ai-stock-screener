@@ -17,28 +17,29 @@ from app.main import app
 
 
 def test_classify_open_verdict():
-    # Golden zone [-1.8%, +1.5%] and above struct_stop
-    v, _, pct, dist = classify_open_verdict(10.0, 9.5, 10.1)
+    # Golden zone [-3.0%, +0.5%] and above struct_stop
+    v, _, pct, dist = classify_open_verdict(10.0, 9.5, 9.95)
     assert v == "BUY_OK"
-    assert pct == 1.0
+    assert pct == -0.5
     assert dist > 0
     assert classify_open_style(-0.8) == ("MILD_DIP", "微幅低开")
     assert classify_open_style(0.1) == ("FLAT", "平开")
     assert classify_open_style(1.0) == ("MILD_UP", "微幅高开")
 
-    # High open >= +3.5% -> SKIP_HIGH
-    v, _, pct, _ = classify_open_verdict(10.0, 9.5, 10.36)
+    # High open >= +1.5% -> SKIP_HIGH
+    v, _, pct, _ = classify_open_verdict(10.0, 9.5, 10.16)
     assert v == "SKIP_HIGH"
-    assert pct == 3.6
+    assert pct == 1.6
 
     # Broken struct stop
     v, _, pct, _ = classify_open_verdict(10.0, 9.7, 9.65)
     assert v == "SKIP_BROKEN"
 
-    # Watch zone (+2.2% and -1.9%)
-    v, _, pct, _ = classify_open_verdict(10.0, 9.5, 10.22)
+    # Watch zone: mild high open (+0.5%, +1.5%) -> wait for pullback
+    v, _, pct, _ = classify_open_verdict(10.0, 9.5, 10.10)
     assert v == "WATCH"
-    v2, _, _, _ = classify_open_verdict(10.0, 9.5, 9.81)
+    # Deep dip (-3.5%) above stop -> WATCH
+    v2, _, _, _ = classify_open_verdict(10.0, 9.5, 9.65)
     assert v2 == "WATCH"
 
 
@@ -128,9 +129,9 @@ def test_backfill_and_tracking_api(tmp_path: Path):
         data = resp.json()
         assert len(data["history"]) == 1  # 11/20 excluded
         assert data["latest_validation"]["signal_date"] == "2026-11-30"
-        assert data["latest_validation"]["counts"]["BUY_OK"] == 1
+        assert data["latest_validation"]["counts"]["WATCH"] == 1
         row = data["history"][0]
-        assert row["open_verdict"] == "BUY_OK"
+        assert row["open_verdict"] == "WATCH"  # +1.0% mild high open -> wait for pullback
         assert row["next_open"] == 10.1
         assert row["next_open_pct"] == 1.0
         assert abs(row["ret_1d"] - 1.98) < 0.05

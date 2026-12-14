@@ -59,25 +59,32 @@ def classify_open_verdict(
             open_pct,
             stop_dist_pct,
         )
-    if open_pct >= 3.5:
+    if open_pct >= 1.5:
         return (
             "SKIP_HIGH",
-            f"高开 {open_pct:+.2f}% (≥+3.5%)，盈亏比恶化不追高",
+            f"高开 {open_pct:+.2f}% (≥+1.5%)，盈亏比恶化不追高",
             open_pct,
             stop_dist_pct,
         )
-    if -1.8 <= open_pct <= 1.5:
+    if -3.0 <= open_pct <= 0.5:
         _, style_label = classify_open_style(open_pct)
         return (
             "BUY_OK",
-            f"{style_label} ({open_pct:+.2f}%) · 黄金买点，结构止损完好",
+            f"{style_label} ({open_pct:+.2f}%) · 黄金低吸/平开区间，结构止损完好",
             open_pct,
             stop_dist_pct,
         )
     _, style_label = classify_open_style(open_pct)
+    if open_pct > 0.5:
+        return (
+            "WATCH",
+            f"{style_label} ({open_pct:+.2f}%) · 竞价不追高，等回踩平盘/分时均线承接",
+            open_pct,
+            stop_dist_pct,
+        )
     return (
         "WATCH",
-        f"{style_label} ({open_pct:+.2f}%) · 偏离黄金区间[-1.8%,+1.5%]，观察盘中承接",
+        f"{style_label} ({open_pct:+.2f}%) · 偏深低开，观察开盘15分钟承接",
         open_pct,
         stop_dist_pct,
     )
