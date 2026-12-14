@@ -1,172 +1,171 @@
 <template>
   <div class="tracking-page">
-    <!-- Top Section: T+1 Open Validation -->
+    <!-- Top Section: T+1 Open Validation (Compact & Collapsible) -->
     <section class="panel">
       <div class="panel-head">
         <div class="head-left">
-          <h2>🎯 昨日信号 · 次日开盘验证</h2>
-          <span v-if="latest.signal_date" class="date-tag">信号日 {{ latest.signal_date }}</span>
+          <h2 class="toggle-title" @click="latestExpanded = !latestExpanded">
+            <span class="caret">{{ latestExpanded ? '▾' : '▸' }}</span>
+            🎯 次日开盘验证
+          </h2>
+          <span v-if="latest.signal_date" class="date-tag">{{ latest.signal_date }}</span>
           <div class="verdict-pills">
             <span class="pill pill-ok">🟢 买点 {{ latest.counts?.BUY_OK || 0 }}</span>
             <span class="pill pill-watch">🟡 观察 {{ latest.counts?.WATCH || 0 }}</span>
-            <span class="pill pill-bad">🔴 高开 {{ latest.counts?.SKIP_HIGH || 0 }}</span>
-            <span class="pill pill-bad">🔴 破位 {{ latest.counts?.SKIP_BROKEN || 0 }}</span>
+            <span class="pill pill-bad" v-if="(latest.counts?.SKIP_HIGH || 0) + (latest.counts?.SKIP_BROKEN || 0) > 0">
+              🔴 放弃 {{ (latest.counts?.SKIP_HIGH || 0) + (latest.counts?.SKIP_BROKEN || 0) }}
+            </span>
             <span v-if="latest.counts?.PENDING" class="pill pill-wait">⏳ 待开盘 {{ latest.counts.PENDING }}</span>
           </div>
         </div>
-        <button class="refresh-btn" :disabled="refreshing" @click="onRefreshOpen">
-          {{ refreshing ? '刷新中...' : '🔄 刷新实时价' }}
-        </button>
-      </div>
-
-      <!-- Open Style Quick Filter Pills -->
-      <div v-if="latest.items?.length" class="style-filter-bar">
-        <button
-          v-for="sf in openStyleFilters"
-          :key="sf.key"
-          class="sf-pill"
-          :class="{ active: openStyleFilter === sf.key }"
-          @click="openStyleFilter = sf.key"
-        >
-          {{ sf.label }}
-          <small class="num">({{ countLatestStyle(sf.key) }})</small>
-        </button>
+        <div class="head-actions">
+          <button
+            v-if="latest.items?.length"
+            class="mini-btn"
+            @click="latestOnlyBuyOk = !latestOnlyBuyOk; latestExpanded = true"
+          >
+            {{ latestOnlyBuyOk ? `展开全部(${latest.items.length})` : `只看买点(${latest.counts?.BUY_OK || 0})` }}
+          </button>
+          <button class="refresh-btn" :disabled="refreshing" @click="onRefreshOpen">
+            {{ refreshing ? '刷新中...' : '🔄 刷新' }}
+          </button>
+        </div>
       </div>
 
       <div v-if="refreshMsg" class="info-banner">{{ refreshMsg }}</div>
 
-      <div v-if="!filteredLatestItems.length" class="empty">当前筛选条件下暂无最新信号</div>
-      <template v-else>
-        <!-- Desktop Table -->
-        <div class="table-wrap desktop-only">
-          <table class="data-table num">
-            <thead>
-              <tr>
-                <th>标的</th>
-                <th>策略</th>
-                <th>信号收盘</th>
-                <th>止损位 / 止盈位</th>
-                <th>次日开盘 (竞价%)</th>
-                <th>开盘形态</th>
-                <th>实时价</th>
-                <th>开盘1R风险</th>
-                <th>开盘判定</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="row in filteredLatestItems"
-                :key="row.trade_date + row.symbol"
-                class="click-row"
-                @click="$emit('inspect-symbol', row.symbol)"
-              >
-                <td>
-                  <div class="sym-cell">
-                    <strong>{{ row.name }}</strong>
-                    <span class="sym-code">{{ row.symbol?.split('.')[0] }}</span>
-                  </div>
-                </td>
-                <td>
-                  <span v-for="t in cleanTags(row.tags)" :key="t" class="tag-chip" :class="'tc-' + t.toLowerCase()">{{ tagName(t) }}</span>
-                </td>
-                <td>{{ fmtNum(row.close_at_signal) }}</td>
-                <td>
-                  <div class="level-pair">
-                    <span v-if="row.struct_stop != null" class="stop-price-pill">
-                      🛑 {{ fmtNum(row.struct_stop) }}
-                      <small v-if="row.close_at_signal">(-{{ ((row.close_at_signal - row.struct_stop) / row.close_at_signal * 100).toFixed(1) }}%)</small>
+      <template v-if="latestExpanded">
+        <!-- Open Style Quick Filter Pills (compact) -->
+        <div v-if="latest.items?.length && !latestOnlyBuyOk" class="style-filter-bar">
+          <button
+            v-for="sf in openStyleFilters"
+            :key="sf.key"
+            class="sf-pill"
+            :class="{ active: openStyleFilter === sf.key }"
+            @click="openStyleFilter = sf.key"
+          >
+            {{ sf.label }}
+            <small class="num">({{ countLatestStyle(sf.key) }})</small>
+          </button>
+        </div>
+
+        <div v-if="!filteredLatestItems.length" class="empty empty-sm">
+          {{ latestOnlyBuyOk ? '暂无直接符合买点标的，可点击右上角“展开全部”查看观察项' : '当前筛选条件下暂无最新信号' }}
+        </div>
+        <template v-else>
+          <!-- Desktop Table -->
+          <div class="table-wrap desktop-only">
+            <table class="data-table num">
+              <thead>
+                <tr>
+                  <th>标的</th>
+                  <th>策略</th>
+                  <th>信号收盘</th>
+                  <th>止损位 / 止盈位</th>
+                  <th>次日开盘 (竞价%)</th>
+                  <th>开盘形态</th>
+                  <th>实时价</th>
+                  <th>开盘1R风险</th>
+                  <th>开盘判定</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="row in filteredLatestItems"
+                  :key="row.trade_date + row.symbol"
+                  class="click-row"
+                  @click="$emit('inspect-symbol', row.symbol)"
+                >
+                  <td>
+                    <div class="sym-cell">
+                      <strong>{{ row.name }}</strong>
+                      <span class="sym-code">{{ row.symbol?.split('.')[0] }}</span>
+                    </div>
+                  </td>
+                  <td>
+                    <span v-for="t in cleanTags(row.tags)" :key="t" class="tag-chip" :class="'tc-' + t.toLowerCase()">{{ tagName(t) }}</span>
+                  </td>
+                  <td>{{ fmtNum(row.close_at_signal) }}</td>
+                  <td>
+                    <div class="level-pair">
+                      <span v-if="row.struct_stop != null" class="stop-price-pill">
+                        🛑 {{ fmtNum(row.struct_stop) }}
+                        <small v-if="row.close_at_signal">(-{{ ((row.close_at_signal - row.struct_stop) / row.close_at_signal * 100).toFixed(1) }}%)</small>
+                      </span>
+                      <span v-if="row.take_profit != null" class="tp-price-pill">
+                        🎯 {{ fmtNum(row.take_profit) }}
+                        <small v-if="row.close_at_signal">(+{{ ((row.take_profit - row.close_at_signal) / row.close_at_signal * 100).toFixed(1) }}%)</small>
+                      </span>
+                      <span v-if="row.struct_stop == null && row.take_profit == null" class="muted">--</span>
+                    </div>
+                  </td>
+                  <td>
+                    <template v-if="row.next_open != null">
+                      <span>{{ fmtNum(row.next_open) }}</span>
+                      <span class="sub-pct" :class="retCls(row.next_open_pct)">({{ fmtPct(row.next_open_pct) }})</span>
+                    </template>
+                    <span v-else class="muted">--</span>
+                  </td>
+                  <td>
+                    <span class="style-badge" :class="styleCls(row.open_style)">
+                      {{ styleIcon(row.open_style) }} {{ row.open_style_label || '待开盘' }}
                     </span>
-                    <span v-if="row.take_profit != null" class="tp-price-pill">
-                      🎯 {{ fmtNum(row.take_profit) }}
-                      <small v-if="row.close_at_signal">(+{{ ((row.take_profit - row.close_at_signal) / row.close_at_signal * 100).toFixed(1) }}%)</small>
+                  </td>
+                  <td>
+                    <template v-if="row.live_price != null">
+                      <span>{{ fmtNum(row.live_price) }}</span>
+                      <span class="sub-pct" :class="retCls(row.live_pct)">({{ fmtPct(row.live_pct) }})</span>
+                    </template>
+                    <span v-else class="muted">--</span>
+                  </td>
+                  <td>
+                    <span v-if="row.open_stop_dist_pct != null" :class="row.open_stop_dist_pct <= 0 ? 'neg' : ''">
+                      {{ row.open_stop_dist_pct.toFixed(1) }}%
                     </span>
-                    <span v-if="row.struct_stop == null && row.take_profit == null" class="muted">--</span>
-                  </div>
-                </td>
-                <td>
-                  <template v-if="row.next_open != null">
-                    <span>{{ fmtNum(row.next_open) }}</span>
-                    <span class="sub-pct" :class="retCls(row.next_open_pct)">({{ fmtPct(row.next_open_pct) }})</span>
-                  </template>
-                  <span v-else class="muted">--</span>
-                </td>
-                <td>
+                    <span v-else class="muted">--</span>
+                  </td>
+                  <td>
+                    <span class="v-badge" :class="verdictCls(row.open_verdict)" :title="row.open_verdict_reason">
+                      {{ verdictLabel(row.open_verdict) }}
+                    </span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Compact 2-Row Mobile Cards -->
+          <div class="mobile-cards mobile-only">
+            <div
+              v-for="row in filteredLatestItems"
+              :key="'m-' + row.trade_date + row.symbol"
+              class="m-card m-card-compact"
+              @click="$emit('inspect-symbol', row.symbol)"
+            >
+              <div class="mc-top">
+                <div class="mc-title">
+                  <strong>{{ row.name }}</strong>
+                  <span class="sym-code">{{ row.symbol?.split('.')[0] }}</span>
                   <span class="style-badge" :class="styleCls(row.open_style)">
                     {{ styleIcon(row.open_style) }} {{ row.open_style_label || '待开盘' }}
                   </span>
-                </td>
-                <td>
-                  <template v-if="row.live_price != null">
-                    <span>{{ fmtNum(row.live_price) }}</span>
-                    <span class="sub-pct" :class="retCls(row.live_pct)">({{ fmtPct(row.live_pct) }})</span>
-                  </template>
-                  <span v-else class="muted">--</span>
-                </td>
-                <td>
-                  <span v-if="row.open_stop_dist_pct != null" :class="row.open_stop_dist_pct <= 0 ? 'neg' : ''">
-                    {{ row.open_stop_dist_pct.toFixed(1) }}%
-                  </span>
-                  <span v-else class="muted">--</span>
-                </td>
-                <td>
-                  <span class="v-badge" :class="verdictCls(row.open_verdict)" :title="row.open_verdict_reason">
-                    {{ verdictLabel(row.open_verdict) }}
-                  </span>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Mobile Card Stream (No Horizontal Scroll!) -->
-        <div class="mobile-cards mobile-only">
-          <div
-            v-for="row in filteredLatestItems"
-            :key="'m-' + row.trade_date + row.symbol"
-            class="m-card"
-            @click="$emit('inspect-symbol', row.symbol)"
-          >
-            <div class="mc-top">
-              <div class="mc-title">
-                <strong>{{ row.name }}</strong>
-                <span class="sym-code">{{ row.symbol?.split('.')[0] }}</span>
-                <span v-for="t in cleanTags(row.tags)" :key="t" class="tag-chip" :class="'tc-' + t.toLowerCase()">{{ tagName(t) }}</span>
+                </div>
+                <span class="v-badge" :class="verdictCls(row.open_verdict)">{{ verdictShort(row.open_verdict) }}</span>
               </div>
-              <span class="v-badge" :class="verdictCls(row.open_verdict)">{{ verdictLabel(row.open_verdict) }}</span>
-            </div>
-            <div class="mc-mid num">
-              <span class="style-badge" :class="styleCls(row.open_style)">
-                {{ styleIcon(row.open_style) }} {{ row.open_style_label || '待开盘' }}
-              </span>
-              <span v-if="row.struct_stop != null" class="stop-price-pill">
-                🛑 止损 {{ fmtNum(row.struct_stop) }}
-              </span>
-              <span v-if="row.take_profit != null" class="tp-price-pill">
-                🎯 止盈 {{ fmtNum(row.take_profit) }}
-              </span>
-            </div>
-            <div class="mc-grid num">
-              <div class="mc-cell">
-                <span class="k">信号收盘</span>
-                <span class="v">{{ fmtNum(row.close_at_signal) }}</span>
-              </div>
-              <div class="mc-cell">
-                <span class="k">次日开盘</span>
-                <span class="v" :class="retCls(row.next_open_pct)">
-                  {{ fmtNum(row.next_open) }}
-                  <small v-if="row.next_open_pct != null">({{ fmtPct(row.next_open_pct) }})</small>
+              <div class="mc-compact-line num">
+                <span>
+                  开 <strong :class="retCls(row.next_open_pct)">{{ fmtNum(row.next_open) }}</strong>
+                  <small v-if="row.next_open_pct != null" :class="retCls(row.next_open_pct)">({{ fmtPct(row.next_open_pct) }})</small>
                 </span>
-              </div>
-              <div class="mc-cell">
-                <span class="k">实时 / 1R</span>
-                <span class="v" :class="retCls(row.live_pct)">
-                  {{ row.live_price != null ? fmtNum(row.live_price) : '--' }}
-                  <small v-if="row.open_stop_dist_pct != null" class="muted"> · {{ row.open_stop_dist_pct.toFixed(1) }}%</small>
+                <span v-if="row.live_price != null">
+                  现 <strong :class="retCls(row.live_pct)">{{ fmtNum(row.live_price) }}</strong>
                 </span>
+                <span v-if="row.struct_stop != null" class="stop-price-pill">🛑 {{ fmtNum(row.struct_stop) }}</span>
+                <span v-if="row.take_profit != null" class="tp-price-pill">🎯 {{ fmtNum(row.take_profit) }}</span>
               </div>
             </div>
           </div>
-        </div>
+        </template>
       </template>
     </section>
 
@@ -520,7 +519,9 @@ const days = ref(20)
 const tagFilter = ref('ALL')
 const verdictFilter = ref('ALL')
 const openStyleFilter = ref('ALL')
-const historyMode = ref('grouped') // 'active5' | 'grouped' | 'flat'
+const latestExpanded = ref(true)
+const latestOnlyBuyOk = ref(true)
+const historyMode = ref('grouped') // 'holding' | 'grouped' | 'flat'
 const searchQuery = ref('')
 const expandedDays = ref({})
 
@@ -550,7 +551,10 @@ function countLatestStyle(key) {
 }
 
 const filteredLatestItems = computed(() => {
-  const list = latest.value.items || []
+  let list = latest.value.items || []
+  if (latestOnlyBuyOk.value) {
+    return list.filter((x) => x.open_verdict === 'BUY_OK')
+  }
   if (openStyleFilter.value === 'ALL') return list
   if (openStyleFilter.value === 'OTHER') {
     return list.filter((x) => !['MILD_DIP', 'FLAT', 'MILD_UP'].includes(x.open_style))
@@ -608,8 +612,14 @@ const groupedHistory = computed(() => {
 function initDefaultExpanded() {
   const dates = [...new Set((history.value || []).map((x) => x.trade_date))]
   const next = {}
+  const latestSig = latest.value.signal_date
   dates.forEach((d, idx) => {
-    next[d] = idx < 2 // Default expand only the 2 most recent signal days
+    // Avoid duplicating latest signal day that's already shown in the top panel; expand the previous day instead
+    if (d === latestSig) {
+      next[d] = false
+    } else {
+      next[d] = idx <= 1
+    }
   })
   expandedDays.value = next
 }
@@ -645,7 +655,9 @@ async function loadData() {
     latest.value = data.latest_validation || { signal_date: null, counts: {}, items: [] }
     summary.value = data.summary || {}
     history.value = data.history || []
-    emit('buy-ok-change', latest.value.counts?.BUY_OK || 0)
+    const buyOkCnt = latest.value.counts?.BUY_OK || 0
+    latestOnlyBuyOk.value = buyOkCnt > 0
+    emit('buy-ok-change', buyOkCnt)
     initDefaultExpanded()
   } finally {
     loading.value = false
@@ -779,6 +791,28 @@ onMounted(loadData)
   font-size: 15px;
   font-weight: 800;
   color: #f8fafc;
+}
+.toggle-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  user-select: none;
+}
+.head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.empty-sm { padding: 14px; font-size: 12px; }
+.m-card-compact { padding: 8px 10px; gap: 6px; }
+.mc-compact-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #cbd5e1;
 }
 
 .date-tag {
