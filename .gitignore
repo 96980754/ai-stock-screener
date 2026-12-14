@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets & Env
+.env
+.env.*
+!.env.example
+
+# Local databases & temp data
+data/
+*.duckdb
+*.duckdb.wal
+*.db
+*.sqlite
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Separate sibling project
+fund-radar/
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/
