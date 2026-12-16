@@ -5,7 +5,10 @@
       <div class="nav-brand">
         <span class="brand-logo">⚡</span>
         <span class="brand-name">AI选股器</span>
-        <span class="date-label">{{ data.trade_date }}</span>
+        <span class="date-label" :title="dateTooltip">
+          数据日 {{ data.trade_date }}
+          <small v-if="dateStatusTag" class="date-status" :class="dateStatusCls">{{ dateStatusTag }}</small>
+        </span>
         <span
           v-if="data.regime"
           class="regime-badge"
@@ -87,7 +90,9 @@
 </template>
 
 <script setup>
-defineProps({
+import { computed } from 'vue'
+
+const props = defineProps({
   data: { type: Object, default: null },
   activeSector: { type: String, default: null },
   activeView: { type: String, default: 'screening' },
@@ -97,6 +102,51 @@ defineProps({
 defineEmits(['sector-click', 'view-change', 'open-subscribe'])
 
 const regimeLabel = { OFFENSE: '进攻55%', NEUTRAL: '震荡60%', DEFENSE: '防守30%' }
+
+const dateMeta = computed(() => {
+  const td = props.data?.trade_date
+  if (!td) return { tag: '', cls: '', tip: '' }
+  try {
+    const now = new Date()
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      weekday: 'short',
+      hour12: false,
+    }).formatToParts(now)
+    const get = (t) => parts.find((p) => p.type === t)?.value || ''
+    const todayStr = `${get('year')}-${get('month')}-${get('day')}`
+    const hhmm = Number(get('hour')) * 60 + Number(get('minute'))
+    const wd = get('weekday')
+    const isWeekday = !['Sat', 'Sun'].includes(wd)
+    const schedTip = '每日自动更新：09:26 开盘验证 · 14:30 尾盘预扫 · 15:35~16:10 正式收盘'
+    if (td === todayStr) {
+      if (hhmm < 15 * 60 + 35) {
+        return { tag: '尾盘预扫', cls: 'ds-preview', tip: `当日 14:30 尾盘预扫描数据；15:35~16:10 将覆盖为正式收盘。${schedTip}` }
+      }
+      return { tag: '今日收盘', cls: 'ds-today', tip: `当日正式收盘数据。${schedTip}` }
+    }
+    if (td < todayStr && isWeekday) {
+      if (hhmm < 14 * 60 + 30) {
+        return { tag: '盘中·14:30更新今日', cls: 'ds-prev', tip: `今日尚未收盘，当前显示上一交易日(${td})收盘选股。${schedTip}` }
+      }
+      if (hhmm < 15 * 60 + 35) {
+        return { tag: '待更新·15:35收盘', cls: 'ds-prev', tip: `当前显示上一交易日(${td})数据。${schedTip}` }
+      }
+    }
+    return { tag: '收盘', cls: 'ds-closed', tip: `最近交易日(${td})收盘数据。${schedTip}` }
+  } catch {
+    return { tag: '', cls: '', tip: '' }
+  }
+})
+
+const dateStatusTag = computed(() => dateMeta.value.tag)
+const dateStatusCls = computed(() => dateMeta.value.cls)
+const dateTooltip = computed(() => dateMeta.value.tip)
 
 function fmtAmount(v) {
   if (v == null) return '-'
@@ -150,6 +200,9 @@ const deltaClass = (d) => ({ 'delta-up': d > 0, 'delta-down': d < 0 })
 }
 
 .date-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 12px;
   font-weight: 600;
   color: #93c5fd;
@@ -159,6 +212,16 @@ const deltaClass = (d) => ({ 'delta-up': d > 0, 'delta-down': d < 0 })
   border-radius: 5px;
   font-variant-numeric: tabular-nums;
 }
+.date-status {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.ds-prev { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+.ds-preview { background: rgba(56, 189, 248, 0.22); color: #7dd3fc; }
+.ds-today { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+.ds-closed { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
 
 .regime-badge {
   font-size: 11px;

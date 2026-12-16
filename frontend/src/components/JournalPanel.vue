@@ -93,6 +93,7 @@ const props = defineProps({
   regime: { type: String, default: 'NEUTRAL' },
   lastClose: { type: Number, default: null },
   structStop: { type: Number, default: null },
+  takeProfit: { type: Number, default: null },
   isLowLiq: { type: Boolean, default: false },
 })
 const emit = defineEmits(['saved'])
@@ -121,7 +122,9 @@ function initForm() {
   const stop = props.structStop
     ? Number(props.structStop.toFixed(2))
     : (entry ? Number((entry * 0.94).toFixed(2)) : null)
-  const target = entry ? Number((entry * 1.12).toFixed(2)) : null
+  const target = props.takeProfit
+    ? Number(props.takeProfit.toFixed(2))
+    : (entry ? Number((entry * 1.12).toFixed(2)) : null)
   form.value = {
     symbol: props.symbol,
     plan_date: fmtD(tmr),

@@ -37,6 +37,15 @@
           </span>
           <span class="copied-tip" v-if="copied === 'tp'">已复制</span>
         </div>
+        <div
+          class="rr-banner"
+          v-if="rrRatio != null"
+          :class="rrRatio >= 2.0 ? 'rr-great' : rrRatio >= 1.5 ? 'rr-ok' : 'rr-low'"
+          :title="`上涨空间 +${tpDistPct?.toFixed(1)}% ÷ 止损风险 ${stopDistPct?.toFixed(1)}% = ${rrRatio.toFixed(2)}:1`"
+        >
+          <span>⚖ 盈亏比</span>
+          <strong class="rr-val">{{ rrRatio.toFixed(2) }}:1</strong>
+        </div>
         <div class="fsm-pill" v-if="fsm" :class="'fsm-' + (fsm.fsm_20_60 || 'chop').toLowerCase()" :title="`短波段EMA12/50: ${fsm.fsm_12_50} | 大周期EMA20/60: ${fsm.fsm_20_60}`">
           <span>{{ fsmLabel(fsm.fsm_20_60) }}</span>
           <span v-if="fsm.rsi14 != null" class="rsi-txt" :class="{ 'rsi-hot': fsm.rsi_overbought }">
@@ -119,6 +128,12 @@ const tpDistPct = computed(() => {
   const lastClose = Number(props.bars[props.bars.length - 1]?.close || 0)
   if (lastClose <= 0) return null
   return ((effectiveTp.value - lastClose) / lastClose) * 100
+})
+
+const rrRatio = computed(() => {
+  if (stopDistPct.value == null || tpDistPct.value == null) return null
+  if (stopDistPct.value <= 0 || tpDistPct.value <= 0) return null
+  return tpDistPct.value / stopDistPct.value
 })
 
 async function copyPrice(val, tag) {
@@ -409,6 +424,19 @@ onUnmounted(() => {
 .tp-banner:hover { background: rgba(16, 185, 129, 0.3); }
 .tp-val { color: #34d399; font-size: 13px; font-weight: 800; }
 .tp-dist { color: #6ee7b7; font-size: 11px; }
+.rr-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  padding: 2px 9px;
+  border-radius: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.rr-banner.rr-great { background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(52, 211, 153, 0.55); color: #6ee7b7; }
+.rr-banner.rr-ok { background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.55); color: #7dd3fc; }
+.rr-banner.rr-low { background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(251, 191, 36, 0.55); color: #fcd34d; }
+.rr-val { font-size: 13px; font-weight: 800; }
 .copied-tip { font-size: 10px; background: #10b981; color: #052e16; padding: 0 4px; border-radius: 3px; font-weight: 700; }
 .fsm-pill {
   display: inline-flex;

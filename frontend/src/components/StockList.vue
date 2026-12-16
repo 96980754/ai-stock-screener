@@ -52,12 +52,22 @@
           >{{ tagShort[t] || t }}</span>
           <span v-if="item.is_favorited" class="fav-star" title="已收藏">⭐</span>
           <span v-if="!item.is_tradable" class="untradable-badge" title="一字板不可交易">🔒</span>
-          <span
-            v-if="item.struct_stop"
-            class="stop-chip"
-            :title="`结构止损价 ${item.struct_stop.toFixed(2)}`"
-          >
-            🛑 {{ item.struct_stop.toFixed(2) }}<small v-if="item.close">(-{{ ((item.close - item.struct_stop) / item.close * 100).toFixed(1) }}%)</small>
+          <span class="row-levels" v-if="item.struct_stop || calcRR(item) != null">
+            <span
+              v-if="calcRR(item) != null"
+              class="rr-chip"
+              :class="rrCls(calcRR(item))"
+              :title="`计划盈亏比 ${calcRR(item).toFixed(2)}:1（止盈 ${item.take_profit?.toFixed(2)} / 止损 ${item.struct_stop?.toFixed(2)}）`"
+            >
+              ⚖ {{ calcRR(item).toFixed(1) }}:1
+            </span>
+            <span
+              v-if="item.struct_stop"
+              class="stop-chip"
+              :title="`结构止损价 ${item.struct_stop.toFixed(2)}`"
+            >
+              🛑 {{ item.struct_stop.toFixed(2) }}<small v-if="item.close">(-{{ ((item.close - item.struct_stop) / item.close * 100).toFixed(1) }}%)</small>
+            </span>
           </span>
         </div>
       </div>
@@ -103,6 +113,18 @@ function pctClass(v) { return v > 0 ? 'up' : v < 0 ? 'down' : 'flat' }
 function fmtPct(v) {
   if (v == null) return '-'
   return (v >= 0 ? '+' : '') + v.toFixed(2) + '%'
+}
+function calcRR(item) {
+  const entry = Number(item?.close || 0)
+  const stop = Number(item?.struct_stop || 0)
+  const tp = Number(item?.take_profit || 0)
+  if (entry <= 0 || stop <= 0 || tp <= 0 || entry <= stop || tp <= entry) return null
+  return (tp - entry) / (entry - stop)
+}
+function rrCls(rr) {
+  if (rr >= 2.0) return 'rr-high'
+  if (rr >= 1.5) return 'rr-mid'
+  return 'rr-low'
 }
 </script>
 
@@ -190,8 +212,23 @@ function fmtPct(v) {
 .tag-inst-lhb { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
 .fav-star { font-size: 12px; }
 .untradable-badge { font-size: 10px; }
-.stop-chip {
+.row-levels {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.rr-chip {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.rr-high { background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(52, 211, 153, 0.45); color: #6ee7b7; }
+.rr-mid { background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.45); color: #7dd3fc; }
+.rr-low { background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(251, 191, 36, 0.45); color: #fcd34d; }
+.stop-chip {
   font-size: 10px;
   font-weight: 700;
   padding: 1px 6px;

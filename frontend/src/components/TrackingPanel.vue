@@ -66,6 +66,7 @@
                   <th>开盘形态</th>
                   <th>实时价</th>
                   <th>开盘1R风险</th>
+                  <th>盈亏比</th>
                   <th>开盘判定</th>
                 </tr>
               </thead>
@@ -125,6 +126,17 @@
                     <span v-else class="muted">--</span>
                   </td>
                   <td>
+                    <span
+                      v-if="calcRowRR(row, true) != null"
+                      class="rr-pill"
+                      :class="rrCls(calcRowRR(row, true))"
+                      :title="rrTitle(row, true)"
+                    >
+                      {{ fmtRR(calcRowRR(row, true)) }}
+                    </span>
+                    <span v-else class="muted">--</span>
+                  </td>
+                  <td>
                     <span class="v-badge" :class="verdictCls(row.open_verdict)" :title="row.open_verdict_reason">
                       {{ verdictLabel(row.open_verdict) }}
                     </span>
@@ -162,6 +174,9 @@
                 </span>
                 <span v-if="row.struct_stop != null" class="stop-price-pill">🛑 {{ fmtNum(row.struct_stop) }}</span>
                 <span v-if="row.take_profit != null" class="tp-price-pill">🎯 {{ fmtNum(row.take_profit) }}</span>
+                <span v-if="calcRowRR(row, true) != null" class="rr-pill" :class="rrCls(calcRowRR(row, true))">
+                  ⚖ {{ fmtRR(calcRowRR(row, true)) }}
+                </span>
               </div>
             </div>
           </div>
@@ -233,10 +248,10 @@
           </span>
         </div>
         <div class="kpi-card">
-          <span class="k">已结案均益 / 盈亏比</span>
-          <span class="v" :class="retCls(summary.closed_avg_ret)">
-            {{ fmtPct(summary.closed_avg_ret) }}
-            <small class="muted" v-if="summary.closed_payoff != null"> (W/L {{ summary.closed_payoff }})</small>
+          <span class="k">实盘盈亏比 / 已结案均益</span>
+          <span class="v">
+            <span :class="rrCls(summary.closed_payoff)">{{ summary.closed_payoff != null ? Number(summary.closed_payoff).toFixed(2) + ':1' : '--' }}</span>
+            <small :class="retCls(summary.closed_avg_ret)"> ({{ fmtPct(summary.closed_avg_ret) }})</small>
           </span>
         </div>
         <div class="kpi-card">
@@ -331,6 +346,12 @@
                       <div class="level-pair">
                         <span v-if="row.struct_stop != null" class="stop-price-pill">🛑 {{ fmtNum(row.struct_stop) }}</span>
                         <span v-if="row.take_profit != null" class="tp-price-pill">🎯 {{ fmtNum(row.take_profit) }}</span>
+                        <span
+                          v-if="calcRowRR(row, true) != null"
+                          class="rr-pill"
+                          :class="rrCls(calcRowRR(row, true))"
+                          :title="rrTitle(row, true)"
+                        >⚖ {{ fmtRR(calcRowRR(row, true)) }}</span>
                         <span v-if="row.struct_stop == null && row.take_profit == null" class="muted">--</span>
                       </div>
                     </td>
@@ -398,6 +419,9 @@
                   </span>
                   <span v-if="row.take_profit != null" class="tp-price-pill">
                     🎯 {{ fmtNum(row.take_profit) }}
+                  </span>
+                  <span v-if="calcRowRR(row, true) != null" class="rr-pill" :class="rrCls(calcRowRR(row, true))">
+                    ⚖ {{ fmtRR(calcRowRR(row, true)) }}
                   </span>
                   <span v-if="row.exit_status === 'TP_HIT'" class="exit-tp">🎯 {{ row.exit_label }}</span>
                   <span v-else-if="row.exit_status === 'SL_HIT'" class="exit-sl">🛑 {{ row.exit_label }}</span>
@@ -469,6 +493,12 @@
                 <div class="level-pair">
                   <span v-if="row.struct_stop != null" class="stop-price-pill">🛑 {{ fmtNum(row.struct_stop) }}</span>
                   <span v-if="row.take_profit != null" class="tp-price-pill">🎯 {{ fmtNum(row.take_profit) }}</span>
+                  <span
+                    v-if="calcRowRR(row, true) != null"
+                    class="rr-pill"
+                    :class="rrCls(calcRowRR(row, true))"
+                    :title="rrTitle(row, true)"
+                  >⚖ {{ fmtRR(calcRowRR(row, true)) }}</span>
                   <span v-if="row.struct_stop == null && row.take_profit == null" class="muted">--</span>
                 </div>
               </td>
@@ -746,6 +776,39 @@ function fmtWr(v) { return v != null ? `${Number(v).toFixed(1)}%` : '--' }
 function retCls(v) {
   if (v == null) return ''
   return Number(v) > 0 ? 'pos' : Number(v) < 0 ? 'neg' : ''
+}
+function calcRowRR(row, preferOpen = false) {
+  const refPx = Number((preferOpen && row.next_open) ? row.next_open : (row.close_at_signal || 0))
+  const stop = Number(row.struct_stop || 0)
+  const tp = Number(row.take_profit || 0)
+  if (refPx <= 0 || stop <= 0 || tp <= 0) return null
+  const risk = refPx - stop
+  const reward = tp - refPx
+  if (risk <= 0 || reward <= 0) return 0
+  return reward / risk
+}
+function fmtRR(v) {
+  if (v == null) return '--'
+  if (v <= 0) return '失效'
+  return `${v.toFixed(1)}:1`
+}
+function rrCls(v) {
+  if (v == null) return 'muted'
+  const n = Number(v)
+  if (n >= 2.0) return 'rr-great'
+  if (n >= 1.5) return 'rr-ok'
+  if (n >= 1.0) return 'rr-mid'
+  return 'rr-bad'
+}
+function rrTitle(row, preferOpen = false) {
+  const usedOpen = !!(preferOpen && row.next_open)
+  const refPx = Number(usedOpen ? row.next_open : (row.close_at_signal || 0))
+  const stop = Number(row.struct_stop || 0)
+  const tp = Number(row.take_profit || 0)
+  if (refPx <= 0 || stop <= 0 || tp <= 0) return ''
+  const upPct = ((tp - refPx) / refPx * 100).toFixed(1)
+  const dnPct = ((refPx - stop) / refPx * 100).toFixed(1)
+  return `按${usedOpen ? '次日开盘价' : '信号收盘价'}(${refPx.toFixed(2)})计算：目标 +${upPct}% ÷ 止损 -${dnPct}%`
 }
 
 onMounted(loadData)
@@ -1111,6 +1174,18 @@ onMounted(loadData)
   font-size: 11px;
 }
 .tp-price-pill small { color: #6ee7b7; font-weight: 500; margin-left: 2px; }
+.rr-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.rr-great { background: rgba(16, 185, 129, 0.16); border: 1px solid rgba(52, 211, 153, 0.45); color: #6ee7b7; }
+.rr-ok { background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.45); color: #7dd3fc; }
+.rr-mid { background: rgba(245, 158, 11, 0.16); border: 1px solid rgba(251, 191, 36, 0.45); color: #fcd34d; }
+.rr-bad { background: rgba(239, 68, 68, 0.16); border: 1px solid rgba(239, 68, 68, 0.45); color: #fca5a5; }
 .level-pair { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .tp-txt { color: #f87171; }
 .sl-txt { color: #34d399; }

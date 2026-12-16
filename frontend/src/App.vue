@@ -53,6 +53,7 @@
           :regime="sentiment?.regime || 'NEUTRAL'"
           :last-close="klineData?.bars?.length ? klineData.bars[klineData.bars.length - 1].close : null"
           :struct-stop="currentStructStop"
+          :take-profit="currentTakeProfit"
           :is-low-liq="(signalItems[selectedIdx]?.tags || []).includes('LOW_LIQ')"
           @saved="loadKline(currentSymbol)"
         />
