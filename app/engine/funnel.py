@@ -306,8 +306,8 @@ def run_screening_funnel(
         best_score = 0.0
         struct_stop = _clamp_struct_stop(close, low_p * 0.985)
 
-        # Strategy 1: DIV_BOTTOM (底背离)
-        if not np.isnan(difs[-1]) and not np.isnan(rsis[-1]) and row["limit_status"] == "NONE":
+        # Strategy 1: DIV_BOTTOM (底背离 - exclude extreme falling-knife RSI12 <= 35, validated across 2023-2026)
+        if not np.isnan(difs[-1]) and not np.isnan(rsis[-1]) and float(rsis[-1]) > 35.0 and row["limit_status"] == "NONE":
             recent_low_idx = int(np.argmin(lows[-15:])) + len(lows) - 15
             prior_low_idx = int(np.argmin(lows[-35:-15])) + len(lows) - 35
             if (
