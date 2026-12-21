@@ -177,6 +177,54 @@ def test_backfill_and_tracking_api(tmp_path: Path):
         assert row3["exit_status"] == "TP_HIT"
         assert row3["exit_date"] == "2026-12-08"
         assert row3["ret_since_signal"] == row2["exit_ret"]
+
+        # Test T+15 TIME_EXIT auto-closing zombie holdings after 15 trading bars without hitting TP/SL
+        with mgr.transaction() as cur:
+            cur.execute(
+                "INSERT INTO stock_basic (symbol, name, market, board, sector_name) VALUES ('000002.SZ', '万科A', 'SZ', 'MAIN', '地产')"
+            )
+            cur.execute(
+                """
+                INSERT INTO daily_picks (
+                    trade_date, symbol, funnel_stage, tags, reasons,
+                    base_score, bonus_score, total_score, close_at_signal, struct_stop
+                ) VALUES (?, '000002.SZ', 3, ?, '[]', 72, 0, 72, 10.0, 9.5)
+                """,
+                [sig_date, json.dumps(["DIV_BOTTOM"])],
+            )
+            # Insert 14 drifting bars inside (9.5, 10.9) -> still HOLDING
+            for k in range(1, 15):
+                d_k = sig_date + dt.timedelta(days=k)
+                cur.execute(
+                    """
+                    INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount)
+                    VALUES ('000002.SZ', ?, 10.0, 10.4, 9.7, 10.2, 1000000, 10000000)
+                    """,
+                    [d_k],
+                )
+
+        backfill_signal_tracking(db=mgr, lookback_days=30)
+        r14 = client.get("/api/tracking/overview", params={"days": 20, "tag": "DIV_BOTTOM"}).json()["history"][0]
+        assert r14["exit_status"] == "HOLDING"
+        assert r14["is_closed"] is False
+
+        # Add 15th bar -> closes as TIME_EXIT at 15th bar close (10.35 -> +3.50% vs 10.0 open)
+        d_15 = sig_date + dt.timedelta(days=15)
+        with mgr.transaction() as cur:
+            cur.execute(
+                """
+                INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount)
+                VALUES ('000002.SZ', ?, 10.2, 10.4, 9.8, 10.35, 1000000, 10000000)
+                """,
+                [d_15],
+            )
+        backfill_signal_tracking(db=mgr, lookback_days=30)
+        r15 = client.get("/api/tracking/overview", params={"days": 20, "tag": "DIV_BOTTOM"}).json()["history"][0]
+        assert r15["exit_status"] == "TIME_EXIT"
+        assert r15["is_closed"] is True
+        assert r15["exit_label"].endswith("到期结案")
+        assert abs(r15["exit_ret"] - 3.5) < 0.05
+        assert r15["ret_since_signal"] == r15["exit_ret"]
     finally:
         db_mod.db_manager = old_db
         tracking_mod.db_manager = old_db

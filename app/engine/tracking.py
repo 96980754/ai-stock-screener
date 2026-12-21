@@ -156,8 +156,8 @@ def backfill_signal_tracking(
 ) -> dict[str, int]:
     """Backfill T+1 open validation, TP/SL hit dates & T+1/T+3/T+5 returns using daily_bars.
 
-    Once a pick has hit take-profit (TP_HIT) or stop-loss (SL_HIT), it is frozen and
-    skipped on subsequent runs unless `force=True`.
+    Once a pick has hit take-profit (TP_HIT), stop-loss (SL_HIT), or T+15 expiry (TIME_EXIT),
+    it is frozen and skipped on subsequent runs unless `force=True`.
     """
     from app.engine.funnel import compute_take_profit
 
@@ -181,7 +181,7 @@ def backfill_signal_tracking(
 
         active_picks = [
             p for p in picks
-            if force or p[6] not in ("TP_HIT", "SL_HIT")
+            if force or p[6] not in ("TP_HIT", "SL_HIT", "TIME_EXIT")
         ]
         if not active_picks:
             return {"updated": 0, "skipped_closed": len(picks)}
@@ -256,6 +256,13 @@ def backfill_signal_tracking(
                     exit_date = b_date
                     exit_ret = round((tp / t1_open - 1.0) * 100.0, 2)
                     break
+
+            # Auto-close zombie holdings at T+15 close if neither TP nor SL triggered in 15 trading days
+            if exit_status == "HOLDING" and len(future15) >= 15:
+                b_date, _, _, _, bc = future15[14]
+                exit_status = "TIME_EXIT"
+                exit_date = b_date
+                exit_ret = round((bc / t1_open - 1.0) * 100.0, 2)
 
         updates.append((
             tp,
@@ -340,8 +347,8 @@ def refresh_next_open_validation(
     if not picks:
         return {"signal_date": str(signal_date), "updated": 0}
 
-    # First ensure any available T+1 daily_bars are backfilled
-    backfill_signal_tracking(db=db, lookback_days=14)
+    # First ensure any available T+1..T+15 daily_bars are backfilled
+    backfill_signal_tracking(db=db, lookback_days=45)
 
     if not use_realtime:
         return {"signal_date": str(signal_date), "updated": len(picks)}

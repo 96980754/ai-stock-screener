@@ -293,8 +293,8 @@ def run_screening_funnel(
         amt_pct = float(row["amt_pct"] or 0.0)
         ma10 = float(row["ma10"] or 0.0)
         ma20 = float(row["ma20"] or 0.0)
-        pass_trend = bool(row["pass_trend"])
-        is_bypass = bool(row["is_emotion_bypass"]) and not pass_trend
+        pass_trend = bool(row["pass_trend"]) if pd.notna(row["pass_trend"]) else False
+        is_bypass = (bool(row["is_emotion_bypass"]) if pd.notna(row["is_emotion_bypass"]) else False) and not pass_trend
         sector_name = str(row["sector_name"] or "")
         in_top_sector = sector_name in top_sector_names
 

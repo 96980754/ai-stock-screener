@@ -220,8 +220,8 @@
             <option value="N_PULLBACK">N字回踩</option>
           </select>
           <select v-model="verdictFilter" class="flt-sel" @change="loadData">
-            <option value="ALL">全部判定</option>
-            <option value="BUY_OK">🟢 仅符合买点</option>
+            <option value="BUY_OK">🟢 仅符合买点 (实盘口径)</option>
+            <option value="ALL">全部判定 (含观察/放弃)</option>
             <option value="WATCH">🟡 仅谨慎观察</option>
             <option value="SKIP_HIGH">🔴 仅高开放弃</option>
             <option value="SKIP_BROKEN">🔴 仅破位放弃</option>
@@ -286,6 +286,7 @@
               <span v-if="grp.buyOk > 0" class="pill pill-ok">🟢 {{ grp.buyOk }}买点</span>
               <span v-if="grp.tpCnt > 0" class="pill pill-tp">🎯 {{ grp.tpCnt }}止盈</span>
               <span v-if="grp.slCnt > 0" class="pill pill-bad">🛑 {{ grp.slCnt }}止损</span>
+              <span v-if="grp.timeCnt > 0" class="pill pill-wait">⌛ {{ grp.timeCnt }}到期</span>
             </div>
             <div class="dh-stats num">
               <span v-if="grp.avg1 != null">
@@ -384,6 +385,9 @@
                       <span v-else-if="row.exit_status === 'SL_HIT'" class="exit-sl">
                         🛑 {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
                       </span>
+                      <span v-else-if="row.exit_status === 'TIME_EXIT'" class="exit-time">
+                        ⌛ {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
+                      </span>
                       <span v-else-if="row.exit_status === 'HOLDING'" class="exit-hold">⏳ 持有中</span>
                       <span v-else class="muted">待开盘</span>
                     </td>
@@ -425,6 +429,7 @@
                   </span>
                   <span v-if="row.exit_status === 'TP_HIT'" class="exit-tp">🎯 {{ row.exit_label }}</span>
                   <span v-else-if="row.exit_status === 'SL_HIT'" class="exit-sl">🛑 {{ row.exit_label }}</span>
+                  <span v-else-if="row.exit_status === 'TIME_EXIT'" class="exit-time">⌛ {{ row.exit_label }}</span>
                   <span v-else-if="row.exit_status === 'HOLDING'" class="exit-hold">⏳ 持有中</span>
                 </div>
                 <div class="mc-ret-grid num">
@@ -528,6 +533,9 @@
                 <span v-else-if="row.exit_status === 'SL_HIT'" class="exit-sl">
                   🛑 {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
                 </span>
+                <span v-else-if="row.exit_status === 'TIME_EXIT'" class="exit-time">
+                  ⌛ {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
+                </span>
                 <span v-else-if="row.exit_status === 'HOLDING'" class="exit-hold">⏳ 持有中</span>
                 <span v-else class="muted">待开盘</span>
               </td>
@@ -547,7 +555,7 @@ const emit = defineEmits(['inspect-symbol', 'buy-ok-change'])
 
 const days = ref(20)
 const tagFilter = ref('ALL')
-const verdictFilter = ref('ALL')
+const verdictFilter = ref('BUY_OK')
 const openStyleFilter = ref('ALL')
 const latestExpanded = ref(true)
 const latestOnlyBuyOk = ref(false)
@@ -629,6 +637,7 @@ const groupedHistory = computed(() => {
       buyOk: items.filter((x) => x.open_verdict === 'BUY_OK').length,
       tpCnt: items.filter((x) => x.exit_status === 'TP_HIT').length,
       slCnt: items.filter((x) => x.exit_status === 'SL_HIT').length,
+      timeCnt: items.filter((x) => x.exit_status === 'TIME_EXIT').length,
       avg1: avgOf('ret_1d'),
       wr1,
       avg3: avgOf('ret_3d'),
@@ -1206,6 +1215,16 @@ onMounted(loadData)
   background: rgba(16, 185, 129, 0.14);
   border: 1px solid rgba(52, 211, 153, 0.4);
   color: #6ee7b7;
+  font-weight: 700;
+  font-size: 11px;
+}
+.exit-time {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: #bae6fd;
   font-weight: 700;
   font-size: 11px;
 }

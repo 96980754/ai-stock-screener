@@ -756,6 +756,8 @@ def _format_tracking_row(cols: list[str], row: tuple) -> dict[str, Any]:
         it["exit_label"] = f"{ex_d_slash} 达止盈位"
     elif ex_st == "SL_HIT" and ex_d_slash:
         it["exit_label"] = f"{ex_d_slash} 达止损位"
+    elif ex_st == "TIME_EXIT" and ex_d_slash:
+        it["exit_label"] = f"{ex_d_slash} 到期结案"
     elif ex_st == "HOLDING":
         it["exit_label"] = "持有中"
     else:
@@ -831,7 +833,7 @@ def get_tracking_overview(
         sig_px = it.get("close_at_signal")
         lat_px = it.pop("latest_close", None)
         lat_dt = it.pop("latest_bar_date", None)
-        is_closed = it["exit_status"] in ("TP_HIT", "SL_HIT")
+        is_closed = it["exit_status"] in ("TP_HIT", "SL_HIT", "TIME_EXIT")
         it["is_closed"] = is_closed
         if is_closed:
             # Freeze final realized return at the TP/SL exit; do not keep drifting with later prices
@@ -882,9 +884,10 @@ def get_tracking_overview(
     avg3, wr3 = _agg(r3_vals)
     avg5, wr5 = _agg(r5_vals)
     hit_stop_rate = round(sum(1 for s in stop_vals if s) / len(stop_vals) * 100.0, 1) if stop_vals else None
-    tracked_exits = [x for x in hist if x["exit_status"] in ("TP_HIT", "SL_HIT", "HOLDING")]
+    tracked_exits = [x for x in hist if x["exit_status"] in ("TP_HIT", "SL_HIT", "TIME_EXIT", "HOLDING")]
     tp_hit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "TP_HIT")
     sl_hit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "SL_HIT")
+    time_exit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "TIME_EXIT")
     holding_cnt = sum(1 for x in hist if not x["is_closed"])
     tp_hit_rate = round(tp_hit_cnt / len(tracked_exits) * 100.0, 1) if tracked_exits else None
     sl_hit_rate = round(sl_hit_cnt / len(tracked_exits) * 100.0, 1) if tracked_exits else None
@@ -923,6 +926,7 @@ def get_tracking_overview(
             "hit_stop_rate": hit_stop_rate,
             "tp_hit_count": tp_hit_cnt,
             "sl_hit_count": sl_hit_cnt,
+            "time_exit_count": time_exit_cnt,
             "tp_hit_rate": tp_hit_rate,
             "sl_hit_rate": sl_hit_rate,
         },
