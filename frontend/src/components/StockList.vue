@@ -70,6 +70,16 @@
             </span>
           </span>
         </div>
+        <div class="row-fund" v-if="item.holder_chg_pct != null || item.roe != null || item.pb != null">
+          <span
+            v-if="item.holder_chg_pct != null"
+            class="fund-chip"
+            :class="item.holder_chg_pct < 0 ? 'fund-good' : 'fund-warn'"
+            :title="`最新股东户数变动 (${item.gdhs_ann_date || ''})：负数代表筹码集中`"
+          >户{{ item.holder_chg_pct > 0 ? '+' : '' }}{{ item.holder_chg_pct.toFixed(1) }}%</span>
+          <span v-if="item.roe != null" class="fund-chip" :title="`最新净资产收益率 ROE (${item.yjbb_ann_date || ''})`">ROE {{ item.roe.toFixed(1) }}%</span>
+          <span v-if="item.pb != null" class="fund-chip" :class="item.pb <= 2 ? 'fund-good' : ''" :title="`动态市净率 PB`">PB {{ item.pb.toFixed(1) }}</span>
+        </div>
       </div>
       <div v-if="items.length === 0" class="empty-hint">暂无候选信号</div>
     </div>
@@ -98,6 +108,7 @@ const tagHotkeys = { ALL: '按1', DIV_BOTTOM: '按2', N_PULLBACK: '按3' }
 const tagShort = {
   BREAKOUT: '突破', N_PULLBACK: 'N回踩', PULLBACK_MA20: '回踩', BOLL_SQUEEZE: '收口',
   DIV_BOTTOM: '底背离', LOW_LIQ: '低流·8折', TOP_SECTOR: '主线',
+  HOLDER_CONC: '筹码集中',
   MAIN_INFLOW: '主力', INST_LHB: '龙虎', FAVORITE: '自选',
 }
 
@@ -210,6 +221,19 @@ function rrCls(rr) {
 .tag-top-sector { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
 .tag-low-liq { background: rgba(148, 163, 184, 0.16); color: #94a3b8; }
 .tag-inst-lhb { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
+.tag-holder-conc { background: rgba(20, 184, 166, 0.2); border: 1px solid rgba(45, 212, 191, 0.45); color: #5eead4; }
+.row-fund { display: flex; gap: 5px; margin-top: 5px; flex-wrap: wrap; align-items: center; }
+.fund-chip {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(30, 41, 59, 0.85);
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+.fund-good { background: rgba(20, 184, 166, 0.16); color: #5eead4; }
+.fund-warn { background: rgba(245, 158, 11, 0.14); color: #fcd34d; }
 .fav-star { font-size: 12px; }
 .untradable-badge { font-size: 10px; }
 .row-levels {

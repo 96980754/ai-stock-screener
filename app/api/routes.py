@@ -182,12 +182,20 @@ def get_signals(
                 p.ret_1d,
                 p.ret_3d,
                 p.ret_5d,
+                sf.holders,
+                sf.holder_chg_pct,
+                sf.roe,
+                sf.bps,
+                sf.profit_yoy,
+                sf.gdhs_ann_date,
+                sf.yjbb_ann_date,
                 (f.symbol IS NOT NULL) AS is_favorited,
                 f.note AS favorite_note
             FROM daily_picks p
             JOIN stock_basic s ON p.symbol = s.symbol
             JOIN daily_bars b ON p.symbol = b.symbol AND p.trade_date = b.trade_date
             LEFT JOIN daily_indicators i ON p.symbol = i.symbol AND p.trade_date = i.trade_date
+            LEFT JOIN stock_fundamentals sf ON p.symbol = sf.symbol
             LEFT JOIN favorites f ON p.symbol = f.symbol
             WHERE p.trade_date = ?
             """,
@@ -222,6 +230,11 @@ def get_signals(
             "d5": item.pop("ret_5d"),
         }
         item["is_favorited"] = bool(item["is_favorited"])
+        bps_v = item.get("bps")
+        cls_v = item.get("close")
+        item["pb"] = round(float(cls_v) / float(bps_v), 2) if (cls_v and bps_v and float(bps_v) > 0.1) else None
+        item["gdhs_ann_date"] = str(item["gdhs_ann_date"]) if item.get("gdhs_ann_date") else None
+        item["yjbb_ann_date"] = str(item["yjbb_ann_date"]) if item.get("yjbb_ann_date") else None
 
         tag_counts["ALL"] += 1
         for t in tags:
@@ -414,8 +427,11 @@ def get_kline(
         stock_row = cur.execute(
             """
             SELECT s.symbol, s.name, s.board, s.sector_name, s.float_mkt_cap, s.risk_flags,
+                   sf.holders, sf.holder_chg_pct, sf.roe, sf.bps, sf.profit_yoy,
+                   sf.gdhs_ann_date, sf.yjbb_ann_date,
                    (f.symbol IS NOT NULL) AS is_favorited, f.note AS favorite_note
             FROM stock_basic s
+            LEFT JOIN stock_fundamentals sf ON s.symbol = sf.symbol
             LEFT JOIN favorites f ON s.symbol = f.symbol
             WHERE s.symbol = ?
             """,
@@ -427,6 +443,8 @@ def get_kline(
         stock_info = dict(zip(s_cols, stock_row))
         stock_info["risk_flags"] = _parse_json(stock_info["risk_flags"], [])
         stock_info["is_favorited"] = bool(stock_info["is_favorited"])
+        stock_info["gdhs_ann_date"] = str(stock_info["gdhs_ann_date"]) if stock_info.get("gdhs_ann_date") else None
+        stock_info["yjbb_ann_date"] = str(stock_info["yjbb_ann_date"]) if stock_info.get("yjbb_ann_date") else None
 
         bar_rows = cur.execute(
             """
@@ -449,6 +467,10 @@ def get_kline(
         bars = [dict(zip(b_cols, r)) for r in reversed(bar_rows)]
         for bar in bars:
             bar["trade_date"] = str(bar["trade_date"])
+        if bars and stock_info.get("bps") and float(stock_info["bps"]) > 0.1 and bars[-1].get("close"):
+            stock_info["pb"] = round(float(bars[-1]["close"]) / float(stock_info["bps"]), 2)
+        else:
+            stock_info["pb"] = None
 
         min_date = bars[0]["trade_date"] if bars else None
         max_date = bars[-1]["trade_date"] if bars else None
@@ -711,6 +733,14 @@ def trigger_etl(payload: EtlTriggerRequest):
 @router.post("/system/seed-demo")
 def trigger_demo_seed():
     return seed_demo_data(db=db_manager)
+
+
+@router.post("/system/fundamentals/sync")
+def trigger_fundamentals_sync():
+    """Sync latest published shareholder counts (gdhs) and quarterly financials (yjbb)."""
+    from app.etl.fundamentals import sync_stock_fundamentals
+
+    return sync_stock_fundamentals(db=db_manager, fill_empty_sector=True)
 
 
 @router.get("/system/push-info")

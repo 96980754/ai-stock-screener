@@ -165,3 +165,17 @@ CREATE TABLE IF NOT EXISTS etl_job_runs (
     updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (trade_date, stage)
 );
+
+CREATE TABLE IF NOT EXISTS stock_fundamentals (
+    symbol          VARCHAR PRIMARY KEY,
+    holders         BIGINT,
+    holder_chg_pct  DOUBLE,
+    gdhs_ann_date   DATE,
+    roe             DOUBLE,
+    bps             DOUBLE,
+    profit_yoy      DOUBLE,
+    gross_margin    DOUBLE,
+    industry        VARCHAR,
+    yjbb_ann_date   DATE,
+    updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);

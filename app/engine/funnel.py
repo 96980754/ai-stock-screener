@@ -205,11 +205,15 @@ def run_screening_funnel(
                 i.rsi12,
                 COALESCE(cf.main_net_inflow, 0.0) AS main_net_inflow,
                 COALESCE(cf.is_lhb, FALSE) AS is_lhb,
-                COALESCE(cf.lhb_inst_net_buy, 0.0) AS lhb_inst_net_buy
+                COALESCE(cf.lhb_inst_net_buy, 0.0) AS lhb_inst_net_buy,
+                sf.holder_chg_pct,
+                sf.roe,
+                sf.bps
             FROM daily_bars b
             JOIN stock_basic s ON b.symbol = s.symbol
             JOIN daily_indicators i ON b.symbol = i.symbol AND b.trade_date = i.trade_date
             LEFT JOIN stock_capital_flow cf ON b.symbol = cf.symbol AND b.trade_date = cf.trade_date
+            LEFT JOIN stock_fundamentals sf ON b.symbol = sf.symbol
             WHERE b.trade_date = ?
               AND NOT s.is_st
               AND NOT s.is_delisting
@@ -420,6 +424,13 @@ def run_screening_funnel(
             bonus_score += 5.0
             matched_tags.append("INST_LHB")
             matched_reasons.append(f"龙虎榜净买入{float(row['lhb_inst_net_buy']) / 1e7:.1f}千万")
+
+        # Non-price/volume factor (4-year PIT validated): shareholder concentration (holder count declining -> +5)
+        h_chg = row.get("holder_chg_pct")
+        if h_chg is not None and pd.notna(h_chg) and float(h_chg) < 0.0:
+            bonus_score += 5.0
+            matched_tags.append("HOLDER_CONC")
+            matched_reasons.append(f"筹码集中：股东户数较上期{float(h_chg):+.1f}%（+5分）")
 
         total_score = round(best_score + bonus_score, 2)
         raw_picks.append({

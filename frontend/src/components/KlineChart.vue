@@ -6,6 +6,16 @@
         <span class="nm">{{ stock.name }}</span>
         <span class="board-badge">{{ stock.board }}</span>
         <span class="sector-badge" v-if="stock.sector_name">{{ stock.sector_name }}</span>
+        <span
+          class="fund-banner"
+          v-if="stock.holder_chg_pct != null || stock.roe != null || stock.pb != null"
+        >
+          <span v-if="stock.holder_chg_pct != null" :class="stock.holder_chg_pct < 0 ? 'fb-good' : 'fb-warn'">
+            户数{{ stock.holder_chg_pct > 0 ? '+' : '' }}{{ stock.holder_chg_pct.toFixed(1) }}%
+          </span>
+          <span v-if="stock.roe != null">ROE {{ stock.roe.toFixed(1) }}%</span>
+          <span v-if="stock.pb != null">PB {{ stock.pb.toFixed(2) }}</span>
+        </span>
         <button class="fav-btn" :class="{ favorited: stock.is_favorited }" @click="$emit('toggle-favorite')" title="收藏/取消收藏 (F)">
           {{ stock.is_favorited ? '★' : '☆' }}
         </button>
@@ -376,6 +386,20 @@ onUnmounted(() => {
 .nm { color: #ddd; font-size: 14px; }
 .board-badge { font-size: 10px; padding: 1px 6px; border-radius: 3px; background: #2a2a4a; color: #888; }
 .sector-badge { font-size: 10px; padding: 1px 6px; border-radius: 3px; background: #3a2a10; color: #ffd700; }
+.fund-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  padding: 1px 7px;
+  border-radius: 3px;
+  background: rgba(30, 41, 59, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+.fb-good { color: #5eead4; font-weight: 700; }
+.fb-warn { color: #fcd34d; }
 .fav-btn {
   margin-left: auto;
   font-size: 20px;

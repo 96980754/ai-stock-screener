@@ -68,6 +68,16 @@ def job_pre_close_1430() -> None:
         logger.warning("14:30 pre-close run failed for %s: %s", d, exc)
 
 
+def job_sync_fundamentals() -> None:
+    """Weekly sync of shareholder counts (gdhs) and quarterly financials (yjbb) + industry backfill."""
+    try:
+        from app.etl.fundamentals import sync_stock_fundamentals
+        res = sync_stock_fundamentals(db=db_manager, fill_empty_sector=True)
+        logger.info("Weekly fundamentals sync finished: %s", res)
+    except Exception as exc:
+        logger.warning("Weekly fundamentals sync failed: %s", exc)
+
+
 def job_morning_open_validation(push_bark: bool = True) -> None:
     """Run at 09:26 & 09:31 Mon-Fri to validate T+1 open prices for previous day's signals."""
     d = _today_shanghai()
@@ -127,6 +137,13 @@ def trigger_startup_catchup_async() -> None:
 def create_scheduler() -> BackgroundScheduler:
     tz = ZoneInfo(settings.timezone)
     scheduler = BackgroundScheduler(timezone=tz)
+    scheduler.add_job(
+        job_sync_fundamentals,
+        CronTrigger(day_of_week="mon", hour=8, minute=30, timezone=tz),
+        id="weekly_fundamentals_sync",
+        replace_existing=True,
+        misfire_grace_time=3600,
+    )
     scheduler.add_job(
         job_morning_open_validation,
         CronTrigger(day_of_week="mon-fri", hour=9, minute=26, timezone=tz),
