@@ -803,8 +803,8 @@ def get_tracking_overview(
 ):
     """Return latest T+1 open validation batch + historical T+1/T+3/T+5 performance ledger."""
     with db_manager.cursor() as cur:
-        latest_row = cur.execute("SELECT MAX(trade_date) FROM daily_picks").fetchone()
-        latest_sig_date = latest_row[0] if latest_row and latest_row[0] is not None else None
+        from app.engine.tracking import _resolve_latest_signal_date
+        latest_sig_date = _resolve_latest_signal_date(cur)
         if latest_sig_date is None:
             return {
                 "latest_validation": {"signal_date": None, "counts": {}, "items": []},

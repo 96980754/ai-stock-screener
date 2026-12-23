@@ -322,18 +322,33 @@ def backfill_signal_tracking(
     }
 
 
+def _resolve_latest_signal_date(cur) -> dt.date | None:
+    """Resolve the latest signal date including 0-pick days where FUNNEL succeeded."""
+    f_row = cur.execute(
+        "SELECT MAX(trade_date) FROM etl_job_runs WHERE stage = 'FUNNEL' AND status = 'SUCCESS'"
+    ).fetchone()
+    p_row = cur.execute("SELECT MAX(trade_date) FROM daily_picks").fetchone()
+    f_dt = f_row[0] if f_row and f_row[0] is not None else None
+    p_dt = p_row[0] if p_row and p_row[0] is not None else None
+    if f_dt and p_dt:
+        return max(f_dt, p_dt)
+    return f_dt or p_dt
+
+
 def refresh_next_open_validation(
     db: DuckDBManager = db_manager,
     signal_date: dt.date | None = None,
     use_realtime: bool = True,
 ) -> dict[str, Any]:
     """Validate T+1 open for the latest signal batch (uses daily_bars if closed, else realtime quotes)."""
+    # First ensure any available T+1..T+15 daily_bars are backfilled
+    backfill_signal_tracking(db=db, lookback_days=45)
+
     with db.cursor() as cur:
         if signal_date is None:
-            row = cur.execute("SELECT MAX(trade_date) FROM daily_picks").fetchone()
-            if not row or row[0] is None:
+            signal_date = _resolve_latest_signal_date(cur)
+            if signal_date is None:
                 return {"signal_date": None, "updated": 0}
-            signal_date = row[0]
 
         picks = cur.execute(
             """
@@ -345,10 +360,7 @@ def refresh_next_open_validation(
         ).fetchall()
 
     if not picks:
-        return {"signal_date": str(signal_date), "updated": 0}
-
-    # First ensure any available T+1..T+15 daily_bars are backfilled
-    backfill_signal_tracking(db=db, lookback_days=45)
+        return {"signal_date": str(signal_date), "updated": 0, "empty_signal_day": True}
 
     if not use_realtime:
         return {"signal_date": str(signal_date), "updated": len(picks)}
@@ -366,7 +378,10 @@ def refresh_next_open_validation(
             continue
         q_date = q.get("quote_date")
         # Only apply realtime open as T+1 open if quote_date is strictly after signal_date
+        # AND never overwrite an already-recorded earlier T+1 open date with T+2/later quotes!
         if q_date and q_date > signal_date and q.get("open"):
+            if existing_next_date is not None and q_date > existing_next_date:
+                continue
             op = q["open"]
             verdict, reason, open_pct, stop_dist_pct = classify_open_verdict(close_sig, struct_stop, op)
             live_px = q.get("price")

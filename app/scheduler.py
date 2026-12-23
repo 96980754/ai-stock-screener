@@ -86,9 +86,11 @@ def job_morning_open_validation(push_bark: bool = True) -> None:
         if pipe.check_calendar_gate(d):
             from app.engine.tracking import refresh_next_open_validation
             res = refresh_next_open_validation(db=db_manager, use_realtime=True)
-            if push_bark and res.get("updated", 0) > 0:
+            if push_bark and res.get("updated", 0) > 0 and not res.get("empty_signal_day"):
                 from app.etl.alerts import push_open_validation_bark
-                push_open_validation_bark(db_manager)
+                sig_str = res.get("signal_date")
+                sig_dt = dt.date.fromisoformat(sig_str) if sig_str else None
+                push_open_validation_bark(db_manager, signal_date=sig_dt)
     except Exception as exc:
         logger.warning("Morning open validation failed for %s: %s", d, exc)
 

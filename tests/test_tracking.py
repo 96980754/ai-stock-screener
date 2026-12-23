@@ -225,6 +225,24 @@ def test_backfill_and_tracking_api(tmp_path: Path):
         assert r15["exit_label"].endswith("到期结案")
         assert abs(r15["exit_ret"] - 3.5) < 0.05
         assert r15["ret_since_signal"] == r15["exit_ret"]
+
+        # Regression: 0-pick FUNNEL day MUST become latest_signal_date and MUST NOT fall back to stale picks
+        zero_day = dt.date(2026, 12, 16)
+        with mgr.transaction() as cur:
+            cur.execute(
+                """
+                INSERT INTO etl_job_runs (trade_date, stage, status, attempt_count, affected_rows)
+                VALUES (?, 'FUNNEL', 'SUCCESS', 1, 0)
+                """,
+                [zero_day],
+            )
+        r_zero = tracking_mod.refresh_next_open_validation(db=mgr, use_realtime=False)
+        assert r_zero["signal_date"] == "2026-12-16"
+        assert r_zero["updated"] == 0
+        assert r_zero["empty_signal_day"] is True
+        ov_zero = client.get("/api/tracking/overview", params={"days": 20}).json()
+        assert ov_zero["latest_validation"]["signal_date"] == "2026-12-16"
+        assert ov_zero["latest_validation"]["items"] == []
     finally:
         db_mod.db_manager = old_db
         tracking_mod.db_manager = old_db

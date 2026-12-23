@@ -282,14 +282,13 @@ def push_signals_bark(db, trade_date: dt.date, mode: str = "TAIL_1430") -> bool:
 
 def push_open_validation_bark(db, signal_date: dt.date | None = None) -> bool:
     """Push 09:26 T+1 open validation summary via Bark + WxPusher."""
-    from app.engine.tracking import classify_open_style
+    from app.engine.tracking import _resolve_latest_signal_date, classify_open_style
 
     with db.cursor() as cur:
         if signal_date is None:
-            row = cur.execute("SELECT MAX(trade_date) FROM daily_picks").fetchone()
-            if not row or row[0] is None:
+            signal_date = _resolve_latest_signal_date(cur)
+            if signal_date is None:
                 return False
-            signal_date = row[0]
 
         rows = cur.execute(
             """
