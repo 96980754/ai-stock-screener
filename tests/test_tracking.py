@@ -103,9 +103,9 @@ def test_backfill_and_tracking_api(tmp_path: Path):
                 """,
                 [sig_date, json.dumps(["N_PULLBACK"])],
             )
-            # 5 subsequent trading bars (T+1..T+5)
+            # 5 subsequent trading bars (T+1..T+5), flat open (0.0% -> BUY_OK)
             bars = [
-                (dt.date(2026, 12, 1), 10.1, 10.4, 9.9, 10.3),
+                (dt.date(2026, 12, 1), 10.0, 10.4, 9.9, 10.3),
                 (dt.date(2026, 12, 2), 10.3, 10.5, 10.1, 10.4),
                 (dt.date(2026, 12, 3), 10.4, 10.7, 10.2, 10.6),
                 (dt.date(2026, 12, 4), 10.6, 11.0, 10.4, 10.7),
@@ -129,14 +129,14 @@ def test_backfill_and_tracking_api(tmp_path: Path):
         data = resp.json()
         assert len(data["history"]) == 1  # 11/20 excluded
         assert data["latest_validation"]["signal_date"] == "2026-11-30"
-        assert data["latest_validation"]["counts"]["WATCH"] == 1
+        assert data["latest_validation"]["counts"]["BUY_OK"] == 1
         row = data["history"][0]
-        assert row["open_verdict"] == "WATCH"  # +1.0% mild high open -> wait for pullback
-        assert row["next_open"] == 10.1
-        assert row["next_open_pct"] == 1.0
-        assert abs(row["ret_1d"] - 1.98) < 0.05
-        assert abs(row["ret_3d"] - 4.95) < 0.05
-        assert abs(row["ret_5d"] - 6.93) < 0.05
+        assert row["open_verdict"] == "BUY_OK"
+        assert row["next_open"] == 10.0
+        assert row["next_open_pct"] == 0.0
+        assert abs(row["ret_1d"] - 3.0) < 0.05
+        assert abs(row["ret_3d"] - 6.0) < 0.05
+        assert abs(row["ret_5d"] - 8.0) < 0.05
         assert abs(row["ret_since_signal"] - 8.0) < 0.05  # (10.8 / 10.0 - 1) * 100
         assert row["take_profit"] == 11.1  # N_PULLBACK 2.2R on 0.5 risk -> 10.0 + 1.1 = 11.1
         assert row["exit_status"] == "HOLDING"  # max high was 11.0 < 11.1, low never <= 9.5
@@ -380,5 +380,120 @@ def test_low_vol_value_and_defense_blocks_npb(tmp_path):
         close_sig, stop_p, tp_p = lv_picks[0][2], lv_picks[0][3], lv_picks[0][4]
         assert abs(stop_p - round(close_sig * 0.94, 3)) < 1e-6
         assert abs(tp_p - round(close_sig * 1.10, 3)) < 1e-6
+    finally:
+        mgr.close()
+
+
+def test_watch_closure_t1_breach_and_limit_down_deferral(tmp_path: Path):
+    """Verify WATCH->WATCH_EXPIRED/SKIPPED closure, T+1 stop breach -> SL_NEXT_OPEN -> T+2 open exit, and limit-down lock deferral."""
+    mgr = DuckDBManager(db_path=tmp_path / "fsm_close.duckdb")
+    mgr.initialize()
+    try:
+        sig_d = dt.date(2026, 12, 1)
+        d1 = dt.date(2026, 12, 2)
+        d2 = dt.date(2026, 12, 3)
+        d3 = dt.date(2026, 12, 4)
+
+        with mgr.transaction() as cur:
+            for sym, name in [("600100.SH", "观察超时股"), ("600200.SH", "首日破位锁跌停")]:
+                cur.execute(
+                    "INSERT INTO stock_basic (symbol, name, market, board, sector_name) VALUES (?, ?, 'SH', 'MAIN', '工业')",
+                    [sym, name],
+                )
+                cur.execute(
+                    """
+                    INSERT INTO daily_picks (
+                        trade_date, symbol, funnel_stage, tags, reasons,
+                        base_score, bonus_score, total_score, close_at_signal, struct_stop, take_profit
+                    ) VALUES (?, ?, 4, '["LOW_VOL_VALUE"]', '[]', 60, 0, 60, 10.0, 9.4, 11.0)
+                    """,
+                    [sig_d, sym],
+                )
+
+            # 600100.SH opens +1.0% (WATCH -> EOD closes to WATCH_EXPIRED / SKIPPED)
+            cur.execute(
+                "INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount) VALUES ('600100.SH', ?, 10.10, 10.50, 10.05, 10.40, 1000000, 10000000)",
+                [d1],
+            )
+            # 600200.SH opens flat 10.00 (BUY_OK) but closes at 9.30 <= struct_stop (9.40) -> SL_NEXT_OPEN
+            cur.execute(
+                "INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount) VALUES ('600200.SH', ?, 10.00, 10.05, 9.25, 9.30, 1000000, 10000000)",
+                [d1],
+            )
+
+        backfill_signal_tracking(db=mgr, lookback_days=30)
+        with mgr.cursor() as cur:
+            r_watch = cur.execute(
+                "SELECT open_verdict, exit_status, exit_ret FROM daily_picks WHERE symbol='600100.SH'"
+            ).fetchone()
+            r_breach1 = cur.execute(
+                "SELECT open_verdict, exit_status FROM daily_picks WHERE symbol='600200.SH'"
+            ).fetchone()
+        assert r_watch == ("WATCH_EXPIRED", "SKIPPED", None)
+        assert r_breach1 == ("BUY_OK", "SL_NEXT_OPEN")
+
+        # Day 2: 600200.SH hits one-word limit-down (-10%: 8.37 = 9.30*0.90) -> cannot sell, deferred!
+        # Day 3: opens at 8.10 (tradable) -> unconditional market SL_HIT at 8.10 (-19.0%)
+        with mgr.transaction() as cur:
+            cur.execute(
+                "INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount) VALUES ('600200.SH', ?, 8.37, 8.37, 8.37, 8.37, 100000, 837000)",
+                [d2],
+            )
+            cur.execute(
+                "INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount) VALUES ('600200.SH', ?, 8.10, 8.50, 8.00, 8.40, 2000000, 16500000)",
+                [d3],
+            )
+        backfill_signal_tracking(db=mgr, lookback_days=30)
+        with mgr.cursor() as cur:
+            r_breach3 = cur.execute(
+                "SELECT exit_status, exit_date, exit_ret FROM daily_picks WHERE symbol='600200.SH'"
+            ).fetchone()
+        assert r_breach3 == ("SL_HIT", d3, -19.0)
+    finally:
+        mgr.close()
+
+
+def test_market_regime_hysteresis(tmp_path: Path):
+    """Verify 32%/38% & 47%/53% hysteresis prevents single-day boundary whipsaw."""
+    from app.engine.funnel import compute_market_regime
+
+    mgr = DuckDBManager(db_path=tmp_path / "hyst.duckdb")
+    mgr.initialize()
+    try:
+        d1, d2, d3 = dt.date(2026, 12, 1), dt.date(2026, 12, 2), dt.date(2026, 12, 3)
+        with mgr.transaction() as cur:
+            for i in range(10):
+                sym = f"6000{i:02d}.SH"
+                cur.execute(
+                    "INSERT INTO stock_basic (symbol, name, market, board, sector_name, is_st, is_delisting) VALUES (?, ?, 'SH', 'MAIN', '工业', FALSE, FALSE)",
+                    [sym, f"测试{i}"],
+                )
+            # Day 1: 3/10 (30%) -> DEFENSE
+            # Day 2: 3.6/10 -> 4/10 is 40% (>38% exits DEFENSE -> NEUTRAL); let's test 3/10 (30%), then add 10 more? Simpler: 20 stocks!
+        with mgr.transaction() as cur:
+            for i in range(10, 20):
+                sym = f"6000{i:02d}.SH"
+                cur.execute(
+                    "INSERT INTO stock_basic (symbol, name, market, board, sector_name, is_st, is_delisting) VALUES (?, ?, 'SH', 'MAIN', '工业', FALSE, FALSE)",
+                    [sym, f"测试{i}"],
+                )
+            # Day 1: 6/20 = 30% -> DEFENSE
+            # Day 2: 7/20 = 35% (inside [32%,38%] buffer -> MUST stay DEFENSE!)
+            # Day 3: 8/20 = 40% (>38% -> exits to NEUTRAL!)
+            for d, above_cnt in [(d1, 6), (d2, 7), (d3, 8)]:
+                for i in range(20):
+                    sym = f"6000{i:02d}.SH"
+                    cl = 11.0 if i < above_cnt else 9.0
+                    cur.execute(
+                        "INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount, is_suspended) VALUES (?, ?, 10, 11, 9, ?, 1000000, 10000000, FALSE)",
+                        [sym, d, cl],
+                    )
+                    cur.execute(
+                        "INSERT INTO daily_indicators (symbol, trade_date, ma20) VALUES (?, ?, 10.0)",
+                        [sym, d],
+                    )
+        assert compute_market_regime(d1, db=mgr) == ("DEFENSE", 0.3)
+        assert compute_market_regime(d2, db=mgr) == ("DEFENSE", 0.35)
+        assert compute_market_regime(d3, db=mgr) == ("NEUTRAL", 0.4)
     finally:
         mgr.close()

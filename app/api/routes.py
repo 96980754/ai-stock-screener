@@ -795,6 +795,10 @@ def _format_tracking_row(cols: list[str], row: tuple) -> dict[str, Any]:
         it["exit_label"] = f"{ex_d_slash} 达止损位"
     elif ex_st == "TIME_EXIT" and ex_d_slash:
         it["exit_label"] = f"{ex_d_slash} 到期结案"
+    elif ex_st == "SL_NEXT_OPEN":
+        it["exit_label"] = "⚠️ T+1破止损·明早市价平"
+    elif ex_st == "SKIPPED":
+        it["exit_label"] = "未触发·已跳过"
     elif ex_st == "HOLDING":
         it["exit_label"] = "持有中"
     else:
@@ -870,9 +874,11 @@ def get_tracking_overview(
         sig_px = it.get("close_at_signal")
         lat_px = it.pop("latest_close", None)
         lat_dt = it.pop("latest_bar_date", None)
-        is_closed = it["exit_status"] in ("TP_HIT", "SL_HIT", "TIME_EXIT")
+        is_closed = it["exit_status"] in ("TP_HIT", "SL_HIT", "TIME_EXIT", "SKIPPED")
         it["is_closed"] = is_closed
-        if is_closed:
+        if it["exit_status"] == "SKIPPED":
+            it["ret_since_signal"] = None
+        elif is_closed:
             # Freeze final realized return at the TP/SL exit; do not keep drifting with later prices
             it["ret_since_signal"] = it.get("exit_ret")
         else:
@@ -888,10 +894,21 @@ def get_tracking_overview(
             )
         all_items.append(it)
 
-    # Latest signal batch for morning open validation panel
+    # Latest signal batch for morning open validation panel (primary LOW_VOL_VALUE first!)
     latest_str = str(latest_sig_date)
     latest_items = [x for x in all_items if x["trade_date"] == latest_str]
-    v_counts = {"BUY_OK": 0, "WATCH": 0, "SKIP_HIGH": 0, "SKIP_BROKEN": 0, "PENDING": 0}
+    latest_items.sort(
+        key=lambda x: (1 if "LOW_VOL_VALUE" in (x.get("tags") or []) else 0, float(x.get("total_score") or 0.0)),
+        reverse=True,
+    )
+    v_counts = {
+        "BUY_OK": 0,
+        "WATCH": 0,
+        "WATCH_EXPIRED": 0,
+        "SKIP_HIGH": 0,
+        "SKIP_BROKEN": 0,
+        "PENDING": 0,
+    }
     for x in latest_items:
         v = x["open_verdict"]
         v_counts[v] = v_counts.get(v, 0) + 1
@@ -921,11 +938,11 @@ def get_tracking_overview(
     avg3, wr3 = _agg(r3_vals)
     avg5, wr5 = _agg(r5_vals)
     hit_stop_rate = round(sum(1 for s in stop_vals if s) / len(stop_vals) * 100.0, 1) if stop_vals else None
-    tracked_exits = [x for x in hist if x["exit_status"] in ("TP_HIT", "SL_HIT", "TIME_EXIT", "HOLDING")]
+    tracked_exits = [x for x in hist if x["exit_status"] in ("TP_HIT", "SL_HIT", "TIME_EXIT", "HOLDING", "SL_NEXT_OPEN")]
     tp_hit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "TP_HIT")
     sl_hit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "SL_HIT")
     time_exit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "TIME_EXIT")
-    holding_cnt = sum(1 for x in hist if not x["is_closed"])
+    holding_cnt = sum(1 for x in hist if x["exit_status"] in ("HOLDING", "SL_NEXT_OPEN"))
     tp_hit_rate = round(tp_hit_cnt / len(tracked_exits) * 100.0, 1) if tracked_exits else None
     sl_hit_rate = round(sl_hit_cnt / len(tracked_exits) * 100.0, 1) if tracked_exits else None
 

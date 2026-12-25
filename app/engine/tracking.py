@@ -181,7 +181,7 @@ def backfill_signal_tracking(
 
         active_picks = [
             p for p in picks
-            if force or p[6] not in ("TP_HIT", "SL_HIT", "TIME_EXIT")
+            if force or p[6] not in ("TP_HIT", "SL_HIT", "TIME_EXIT", "SKIPPED")
         ]
         if not active_picks:
             return {"updated": 0, "skipped_closed": len(picks)}
@@ -229,40 +229,62 @@ def backfill_signal_tracking(
             else None
         )
 
-        # Simulate chronological TP / SL trigger respecting A-share T+1 (sellable from idx >= 1)
-        exit_status = "HOLDING"
-        exit_date: dt.date | None = None
-        exit_ret: float | None = None
-        if t1_open > 0:
-            for idx in range(1, len(future15)):
-                b_date, bo, bh, bl, _ = future15[idx]
-                if struct_stop and struct_stop > 0 and bo <= struct_stop:
-                    exit_status = "SL_HIT"
-                    exit_date = b_date
-                    exit_ret = round((bo / t1_open - 1.0) * 100.0, 2)
-                    break
-                if tp > 0 and bo >= tp:
-                    exit_status = "TP_HIT"
-                    exit_date = b_date
-                    exit_ret = round((bo / t1_open - 1.0) * 100.0, 2)
-                    break
-                if struct_stop and struct_stop > 0 and bl <= struct_stop:
-                    exit_status = "SL_HIT"
-                    exit_date = b_date
-                    exit_ret = round((struct_stop / t1_open - 1.0) * 100.0, 2)
-                    break
-                if tp > 0 and bh >= tp:
-                    exit_status = "TP_HIT"
-                    exit_date = b_date
-                    exit_ret = round((tp / t1_open - 1.0) * 100.0, 2)
-                    break
+        # Close WATCH dead state conservatively at EOD if never confirmed intraday,
+        # and mark non-BUY_OK entries as terminal SKIPPED (do not simulate fake HOLDING).
+        if verdict == "WATCH":
+            verdict = "WATCH_EXPIRED"
+            reason = f"{reason} · 10:00前未确认回踩，超时放弃"
 
-            # Auto-close zombie holdings at T+15 close if neither TP nor SL triggered in 15 trading days
-            if exit_status == "HOLDING" and len(future15) >= 15:
-                b_date, _, _, _, bc = future15[14]
-                exit_status = "TIME_EXIT"
-                exit_date = b_date
-                exit_ret = round((bc / t1_open - 1.0) * 100.0, 2)
+        if verdict != "BUY_OK":
+            exit_status = "SKIPPED"
+            exit_date = t1_date
+            exit_ret = None
+        else:
+            # Simulate chronological TP / SL trigger respecting A-share T+1 (sellable from idx >= 1)
+            # + T+1 close stop-breach unconditional exit at T+2 open + one-word limit-down lock deferral
+            t1_broken = bool(struct_stop and struct_stop > 0 and t1_close <= struct_stop)
+            exit_status = "SL_NEXT_OPEN" if (t1_broken and len(future15) == 1) else "HOLDING"
+            exit_date = None
+            exit_ret = None
+            if t1_open > 0:
+                for idx in range(1, len(future15)):
+                    b_date, bo, bh, bl, _ = future15[idx]
+                    prev_close = future15[idx - 1][4]
+                    # One-word limit-down: cannot sell today, defer to next tradable bar
+                    if bh == bl and prev_close > 0 and (bo / prev_close - 1.0) <= -0.095:
+                        continue
+                    if t1_broken:
+                        exit_status = "SL_HIT"
+                        exit_date = b_date
+                        exit_ret = round((bo / t1_open - 1.0) * 100.0, 2)
+                        break
+                    if struct_stop and struct_stop > 0 and bo <= struct_stop:
+                        exit_status = "SL_HIT"
+                        exit_date = b_date
+                        exit_ret = round((bo / t1_open - 1.0) * 100.0, 2)
+                        break
+                    if tp > 0 and bo >= tp:
+                        exit_status = "TP_HIT"
+                        exit_date = b_date
+                        exit_ret = round((bo / t1_open - 1.0) * 100.0, 2)
+                        break
+                    if struct_stop and struct_stop > 0 and bl <= struct_stop:
+                        exit_status = "SL_HIT"
+                        exit_date = b_date
+                        exit_ret = round((struct_stop / t1_open - 1.0) * 100.0, 2)
+                        break
+                    if tp > 0 and bh >= tp:
+                        exit_status = "TP_HIT"
+                        exit_date = b_date
+                        exit_ret = round((tp / t1_open - 1.0) * 100.0, 2)
+                        break
+
+                # Auto-close zombie holdings at T+15 close if neither TP nor SL triggered in 15 trading days
+                if exit_status in ("HOLDING", "SL_NEXT_OPEN") and len(future15) >= 15:
+                    b_date, _, _, _, bc = future15[14]
+                    exit_status = "TIME_EXIT"
+                    exit_date = b_date
+                    exit_ret = round((bc / t1_open - 1.0) * 100.0, 2)
 
         updates.append((
             tp,
@@ -386,6 +408,25 @@ def refresh_next_open_validation(
             verdict, reason, open_pct, stop_dist_pct = classify_open_verdict(close_sig, struct_stop, op)
             live_px = q.get("price")
             live_pct = round((live_px / close_sig - 1.0) * 100.0, 2) if (live_px and close_sig) else None
+
+            # Close WATCH state machine intraday: pullback <= close*1.003 before 10:00 -> BUY_OK; >=10:00 -> WATCH_EXPIRED
+            if verdict == "WATCH":
+                is_after_cutoff = now_ts.date() > q_date or (
+                    now_ts.date() == q_date and now_ts.time() >= dt.time(10, 0)
+                )
+                if (
+                    not is_after_cutoff
+                    and live_px is not None
+                    and close_sig
+                    and live_px <= close_sig * 1.003
+                    and (not struct_stop or live_px > struct_stop)
+                ):
+                    verdict = "BUY_OK"
+                    reason = f"盘中回踩至 {live_px:.2f} (≤信号收盘×1.003)，WATCH 转符合买点"
+                elif is_after_cutoff:
+                    verdict = "WATCH_EXPIRED"
+                    reason = f"{reason} · 10:00 前未回踩至买点区间，超时放弃"
+
             updates.append((
                 q_date,
                 op,

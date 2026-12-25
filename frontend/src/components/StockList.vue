@@ -21,6 +21,12 @@
           <small v-if="favoritesCount != null">({{ favoritesCount }})</small>
         </button>
       </div>
+      <div class="portfolio-guard" title="主轨💎相对低波(20日日波动≤2.6%，约年化≤41%)优先占槽；总持仓≤6槽、单日新开≤3只、同行业合并≤2只；1R=总资金1%(单票≤20%)；防守市总仓≤30%/震荡≤60%/进攻≤70%">
+        <span>🛡️ 槽位≤6</span>
+        <span>单日≤3</span>
+        <span>💎优先</span>
+        <span>1R=1%·单票≤20%</span>
+      </div>
     </div>
 
     <div class="list-body" ref="listRef">
@@ -173,6 +179,20 @@ function rrCls(rr) {
 .tag-tabs button.active { background: rgba(56, 189, 248, 0.18); border-color: #38bdf8; color: #e0f2fe; }
 .tag-tabs button small { color: #64748b; margin-left: 2px; }
 .tag-tabs button.active small { color: #bae6fd; }
+.portfolio-guard {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.16);
+  font-size: 10px;
+  color: #94a3b8;
+  cursor: help;
+}
+.portfolio-guard span { white-space: nowrap; }
 .list-body {
   flex: 1;
   overflow-y: auto;

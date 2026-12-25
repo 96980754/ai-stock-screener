@@ -224,6 +224,7 @@
             <option value="BUY_OK">🟢 仅符合买点 (实盘口径)</option>
             <option value="ALL">全部判定 (含观察/放弃)</option>
             <option value="WATCH">🟡 仅谨慎观察</option>
+            <option value="WATCH_EXPIRED">⏰ 仅观察超时</option>
             <option value="SKIP_HIGH">🔴 仅高开放弃</option>
             <option value="SKIP_BROKEN">🔴 仅破位放弃</option>
           </select>
@@ -757,6 +758,7 @@ function styleCls(st) {
 function verdictLabel(v) {
   if (v === 'BUY_OK') return '🟢 符合买点'
   if (v === 'WATCH') return '🟡 谨慎观察'
+  if (v === 'WATCH_EXPIRED') return '⏰ 观察超时'
   if (v === 'SKIP_HIGH') return '🔴 高开放弃'
   if (v === 'SKIP_BROKEN') return '🔴 破位放弃'
   return '⏳ 待开盘'
@@ -765,6 +767,7 @@ function verdictLabel(v) {
 function verdictShort(v) {
   if (v === 'BUY_OK') return '🟢 买点'
   if (v === 'WATCH') return '🟡 观察'
+  if (v === 'WATCH_EXPIRED') return '⏰ 超时'
   if (v === 'SKIP_HIGH') return '🔴 高开'
   if (v === 'SKIP_BROKEN') return '🔴 破位'
   return '⏳ 待开'
@@ -773,7 +776,7 @@ function verdictShort(v) {
 function verdictCls(v) {
   if (v === 'BUY_OK') return 'vb-ok'
   if (v === 'WATCH') return 'vb-watch'
-  if (v === 'SKIP_HIGH' || v === 'SKIP_BROKEN') return 'vb-bad'
+  if (v === 'WATCH_EXPIRED' || v === 'SKIP_HIGH' || v === 'SKIP_BROKEN') return 'vb-bad'
   return 'vb-wait'
 }
 
