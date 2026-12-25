@@ -216,6 +216,7 @@
           </select>
           <select v-model="tagFilter" class="flt-sel" @change="loadData">
             <option value="ALL">全部策略</option>
+            <option value="LOW_VOL_VALUE">💎 低波价值</option>
             <option value="DIV_BOTTOM">底背离</option>
             <option value="N_PULLBACK">N字回踩</option>
           </select>
@@ -724,10 +725,11 @@ async function onRefreshOpen() {
 }
 
 function cleanTags(tags) {
-  return (tags || []).filter((t) => t === 'DIV_BOTTOM' || t === 'N_PULLBACK' || t === 'BREAKOUT')
+  return (tags || []).filter((t) => t === 'LOW_VOL_VALUE' || t === 'DIV_BOTTOM' || t === 'N_PULLBACK' || t === 'BREAKOUT')
 }
 
 function tagName(t) {
+  if (t === 'LOW_VOL_VALUE') return '💎 低波价值'
   if (t === 'DIV_BOTTOM') return '底背离'
   if (t === 'N_PULLBACK') return 'N字回踩'
   if (t === 'BREAKOUT') return '突破'
@@ -1125,6 +1127,11 @@ onMounted(loadData)
   border-radius: 4px;
   font-size: 10px;
   font-weight: 700;
+}
+.tc-low_vol_value {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(251, 191, 36, 0.22));
+  border: 1px solid rgba(52, 211, 153, 0.55);
+  color: #fef08a;
 }
 .tc-div_bottom { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
 .tc-n_pullback { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; }

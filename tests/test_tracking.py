@@ -248,3 +248,137 @@ def test_backfill_and_tracking_api(tmp_path: Path):
         tracking_mod.db_manager = old_db
         routes_mod.db_manager = old_db
         mgr.close()
+
+
+def test_low_vol_value_and_defense_blocks_npb(tmp_path):
+    """Verify Track-1 LOW_VOL_VALUE (-6%/+10%, max 1/sector) and DEFENSE blocking N_PULLBACK."""
+    from app.db import DuckDBManager
+    from app.engine.funnel import compute_take_profit, run_screening_funnel
+    from app.engine.indicators import recompute_indicators
+
+    # 1. Exact +10% TP rule for LOW_VOL_VALUE
+    assert compute_take_profit(10.0, 9.4, ["LOW_VOL_VALUE"]) == 11.0
+
+    mgr = DuckDBManager(db_path=tmp_path / "funnel_test.duckdb")
+    mgr.initialize()
+    try:
+        # Build 70 trading dates ending on 2026-12-24
+        dates = [dt.date(2026, 9, 1) + dt.timedelta(days=i) for i in range(70)]
+        target_date = dates[-1]
+
+        with mgr.transaction() as cur:
+            # 2 same-sector LOW_VOL_VALUE stocks (bank) -> must dedup to max 1 per sector!
+            # 1 N_PULLBACK stock + 4 weak stocks below MA20 -> pushes regime into DEFENSE (<35% above MA20)
+            stocks = [
+                ("600001.SH", "稳健银行A", "银行", 10.0, 12.0, -8.0),
+                ("600002.SH", "稳健银行B", "银行", 10.0, 10.0, -5.0),
+                ("300001.SZ", "脉冲N回踩", "科技", None, None, None),
+                ("000101.SZ", "弱势股1", "消费", None, None, None),
+                ("000102.SZ", "弱势股2", "消费", None, None, None),
+                ("000103.SZ", "弱势股3", "消费", None, None, None),
+                ("000104.SZ", "弱势股4", "消费", None, None, None),
+                ("000105.SZ", "弱势股5", "消费", None, None, None),
+                ("000106.SZ", "弱势股6", "消费", None, None, None),
+                ("000107.SZ", "弱势股7", "消费", None, None, None),
+            ]
+            for sym, name, sec, bps, roe, hchg in stocks:
+                cur.execute(
+                    """
+                    INSERT INTO stock_basic (symbol, name, market, board, sector_name, list_date, is_st, is_delisting)
+                    VALUES (?, ?, 'SH', 'MAIN', ?, ?, FALSE, FALSE)
+                    """,
+                    [sym, name, sec, dt.date(2020, 1, 1)],
+                )
+                if bps is not None:
+                    cur.execute(
+                        """
+                        INSERT INTO stock_fundamentals (symbol, holders, holder_chg_pct, gdhs_ann_date, roe, bps, yjbb_ann_date)
+                        VALUES (?, 50000, ?, ?, ?, ?, ?)
+                        """,
+                        [sym, hchg, dt.date(2026, 11, 1), roe, bps, dt.date(2026, 11, 1)],
+                    )
+
+            bars_rows = []
+            for idx, d in enumerate(dates):
+                # 600001.SH & 600002.SH: gentle uptrend 12 -> 18, low vol, last bar gently touches MA20 & closes >= open on shrunk volume
+                for sym, base_px in [("600001.SH", 12.0), ("600002.SH", 13.0)]:
+                    px = base_px + idx * 0.08
+                    vol = 20_000_000.0
+                    if idx == len(dates) - 1:
+                        # Last bar: touch near MA20 (~px - 0.8), close slightly above open, vol_ratio ~0.7
+                        ma20_est = base_px + (idx - 9.5) * 0.08
+                        op = round(ma20_est + 0.02, 3)
+                        cl = round(ma20_est + 0.15, 3)
+                        lo = round(ma20_est - 0.05, 3)
+                        hi = round(cl + 0.05, 3)
+                        vol = 14_000_000.0
+                        pct = (cl / (base_px + (idx - 1) * 0.08) - 1.0) * 100.0
+                    else:
+                        op = round(px - 0.03, 3)
+                        cl = round(px, 3)
+                        lo = round(px - 0.06, 3)
+                        hi = round(px + 0.06, 3)
+                        pct = 0.5
+                    bars_rows.append((sym, d, op, hi, lo, cl, vol, cl * vol, pct, 1.5, False, "NONE"))
+
+                # 300001.SZ: strong impulse 5 days ago (+7%), then shrunk pullback to MA10/MA20
+                px_n = 10.0 + idx * 0.05
+                vol_n = 25_000_000.0
+                pct_n = 0.4
+                if idx == len(dates) - 5:
+                    px_n = (10.0 + (idx - 1) * 0.05) * 1.07
+                    pct_n = 7.0
+                    vol_n = 45_000_000.0
+                elif idx > len(dates) - 5 and idx < len(dates) - 1:
+                    px_n = (10.0 + (len(dates) - 6) * 0.05) * 1.06
+                    pct_n = -0.3
+                    vol_n = 30_000_000.0
+                elif idx == len(dates) - 1:
+                    px_n = (10.0 + (len(dates) - 10) * 0.05) * 1.01
+                    pct_n = 0.6
+                    vol_n = 15_000_000.0
+                bars_rows.append((
+                    "300001.SZ", d, round(px_n * 0.995, 3), round(px_n * 1.01, 3),
+                    round(px_n * 0.99, 3), round(px_n, 3), vol_n, px_n * vol_n, pct_n, 2.0, False, "NONE",
+                ))
+
+                # 7 weak stocks steadily declining so 3/10 = 30% < 35% -> DEFENSE regime!
+                for w_sym in ["000101.SZ", "000102.SZ", "000103.SZ", "000104.SZ", "000105.SZ", "000106.SZ", "000107.SZ"]:
+                    w_px = 20.0 - idx * 0.12
+                    bars_rows.append((
+                        w_sym, d, round(w_px + 0.05, 3), round(w_px + 0.1, 3),
+                        round(w_px - 0.1, 3), round(w_px, 3), 15_000_000.0, w_px * 15_000_000.0, -0.6, 1.0, False, "NONE",
+                    ))
+
+            cur.executemany(
+                """
+                INSERT INTO daily_bars (
+                    symbol, trade_date, open, high, low, close, volume, amount,
+                    pct_chg, turnover_rate, is_suspended, limit_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                bars_rows,
+            )
+
+        recompute_indicators(db=mgr)
+        res = run_screening_funnel(target_date, db=mgr)
+        assert res["regime"] == "DEFENSE"
+
+        with mgr.cursor() as cur:
+            picks = cur.execute(
+                "SELECT symbol, tags, close_at_signal, struct_stop, take_profit FROM daily_picks WHERE trade_date = ?",
+                [target_date],
+            ).fetchall()
+
+        picked_syms = [p[0] for p in picks]
+        # N_PULLBACK must be blocked in DEFENSE!
+        assert "300001.SZ" not in picked_syms
+        # Exactly 1 of the two same-sector bank LOW_VOL_VALUE stocks picked (higher ROE/holder_chg wins)
+        lv_picks = [p for p in picks if "LOW_VOL_VALUE" in json.loads(p[1])]
+        assert len(lv_picks) == 1
+        assert lv_picks[0][0] == "600001.SH"
+        close_sig, stop_p, tp_p = lv_picks[0][2], lv_picks[0][3], lv_picks[0][4]
+        assert abs(stop_p - round(close_sig * 0.94, 3)) < 1e-6
+        assert abs(tp_p - round(close_sig * 1.10, 3)) < 1e-6
+    finally:
+        mgr.close()

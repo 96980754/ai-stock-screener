@@ -149,7 +149,7 @@ def get_signals(
     if target_date is None:
         return {
             "trade_date": None,
-            "tag_counts": {"ALL": 0, "BREAKOUT": 0, "PULLBACK_MA20": 0, "BOLL_SQUEEZE": 0, "DIV_BOTTOM": 0},
+            "tag_counts": {"ALL": 0, "LOW_VOL_VALUE": 0, "DIV_BOTTOM": 0, "N_PULLBACK": 0},
             "favorites_count": 0,
             "items": [],
         }
@@ -211,6 +211,7 @@ def get_signals(
     # Compute tag counts before tag/sector filtering (respecting tradable toggle)
     tag_counts = {
         "ALL": 0,
+        "LOW_VOL_VALUE": 0,
         "DIV_BOTTOM": 0,
         "N_PULLBACK": 0,
     }
@@ -312,7 +313,13 @@ def get_signals(
             })
 
     sort_key = sort_by if sort_by in ("total_score", "pct_chg", "vol_ratio", "amount") else "total_score"
-    filtered.sort(key=lambda x: float(x.get(sort_key) or 0.0), reverse=True)
+    if sort_key == "total_score":
+        filtered.sort(
+            key=lambda x: (1 if "LOW_VOL_VALUE" in (x.get("tags") or []) else 0, float(x.get("total_score") or 0.0)),
+            reverse=True,
+        )
+    else:
+        filtered.sort(key=lambda x: float(x.get(sort_key) or 0.0), reverse=True)
 
     return {
         "trade_date": str(target_date),

@@ -78,7 +78,7 @@ def compute_take_profit(
     struct_stop: float | None,
     tags: list[str] | str | None = None,
 ) -> float:
-    """Compute target take-profit price from structural risk (1.8R for DIV_BOTTOM, 2.2R for N_PULLBACK)."""
+    """Compute target take-profit price: +10% for LOW_VOL_VALUE, 1.8R for DIV_BOTTOM, 2.2R for N_PULLBACK."""
     if close <= 0:
         return 0.0
     if isinstance(tags, str):
@@ -88,6 +88,9 @@ def compute_take_profit(
             tag_list = [tags]
     else:
         tag_list = list(tags or [])
+
+    if "LOW_VOL_VALUE" in tag_list:
+        return round(close * 1.10, 3)
 
     is_pullback = "N_PULLBACK" in tag_list
     risk = (close - struct_stop) if (struct_stop and 0 < struct_stop < close) else close * 0.04
@@ -295,12 +298,24 @@ def run_screening_funnel(
         pct_chg = float(row["pct_chg"] or 0.0)
         vol_ratio = float(row["vol_ratio"] or 1.0)
         amt_pct = float(row["amt_pct"] or 0.0)
-        ma10 = float(row["ma10"] or 0.0)
-        ma20 = float(row["ma20"] or 0.0)
+        ma10 = float(row["ma10"]) if pd.notna(row["ma10"]) else 0.0
+        ma20 = float(row["ma20"]) if pd.notna(row["ma20"]) else 0.0
+        ma60 = float(row["ma60"]) if pd.notna(row["ma60"]) else 0.0
         pass_trend = bool(row["pass_trend"]) if pd.notna(row["pass_trend"]) else False
         is_bypass = (bool(row["is_emotion_bypass"]) if pd.notna(row["is_emotion_bypass"]) else False) and not pass_trend
         sector_name = str(row["sector_name"] or "")
         in_top_sector = sector_name in top_sector_names
+
+        bps_val = float(row["bps"]) if (row.get("bps") is not None and pd.notna(row["bps"])) else np.nan
+        pb_val = (close / bps_val) if (np.isfinite(bps_val) and bps_val > 0.1) else np.nan
+        roe_val = float(row["roe"]) if (row.get("roe") is not None and pd.notna(row["roe"])) else np.nan
+        hc_val = float(row["holder_chg_pct"]) if (row.get("holder_chg_pct") is not None and pd.notna(row["holder_chg_pct"])) else np.nan
+        vol20 = np.nan
+        if len(closes_arr) >= 21:
+            prev20 = closes_arr[-21:-1]
+            if np.all(prev20 > 0):
+                rets20 = (closes_arr[-20:] - prev20) / prev20 * 100.0
+                vol20 = float(np.std(rets20, ddof=1))
 
         sc_amt_mid = 20.0 * _amt_mid_reward(amt_pct)
         prior_60_high = float(np.max(highs[:-1])) if len(highs) >= 2 else close
@@ -308,9 +323,63 @@ def run_screening_funnel(
         matched_tags: list[str] = []
         matched_reasons: list[str] = []
         best_score = 0.0
+        lv_score: float | None = None
         struct_stop = _clamp_struct_stop(close, low_p * 0.985)
 
-        # Strategy 1: DIV_BOTTOM (底背离 - exclude extreme falling-knife RSI12 <= 35, validated across 2023-2026)
+        # Primary Strategy (Track 1): LOW_VOL_VALUE (💎 低波价值回踩 — 4年验证: 胜率52.1%, MDD -5.1%, 夏普+1.82, 首日闷杀仅1.7%)
+        if (
+            len(closes_arr) >= 60
+            and row["limit_status"] == "NONE"
+            and abs(pct_chg) < 9.7
+            and np.isfinite(pb_val)
+            and 0.0 < pb_val <= 2.5
+            and np.isfinite(roe_val)
+            and roe_val > 8.0
+            and np.isfinite(hc_val)
+            and hc_val < 0.0
+            and ma60 > 0
+            and ma20 > 0
+            and close > ma60
+            and ma20 > ma60
+            and np.isfinite(vol20)
+            and vol20 <= 2.6
+            and abs(low_p - ma20) / ma20 <= 0.025
+            and close >= ma20 * 0.99
+            and vol_ratio <= 0.95
+            and close >= open_p
+        ):
+            sc_pb = max(0.0, (2.5 - pb_val) / 2.5) * 30.0
+            sc_roe = min(1.0, max(0.0, (roe_val - 8.0) / 12.0)) * 25.0
+            sc_vol = max(0.0, (2.6 - vol20) / 2.6) * 20.0
+            sc_hc = min(15.0, abs(hc_val) * 0.75)
+            sc_vr = max(0.0, min(1.0, (0.95 - vol_ratio) / 0.50)) * 10.0
+            lv_score = round(sc_pb + sc_roe + sc_vol + sc_hc + sc_vr, 2)
+            struct_stop = round(close * 0.94, 3)
+
+            reason = (
+                f"💎 低波价值回踩MA20({ma20:.2f})：PB {pb_val:.2f}、ROE {roe_val:.1f}%、"
+                f"20日波动{vol20:.2f}%、户数{hc_val:+.1f}%、量比{vol_ratio:.2f}，风控-6%/+10%"
+            )
+            matched_tags.append("LOW_VOL_VALUE")
+            matched_reasons.append(reason)
+            best_score = max(best_score, lv_score)
+            atomic_signals.append({
+                "trade_date": trade_date,
+                "symbol": sym,
+                "strategy_tag": "LOW_VOL_VALUE",
+                "base_score": lv_score,
+                "trigger_reason": reason,
+                "meta": json.dumps({
+                    "pb": round(pb_val, 2),
+                    "roe": round(roe_val, 1),
+                    "vol20": round(vol20, 2),
+                    "holder_chg_pct": round(hc_val, 1),
+                    "vol_ratio": round(vol_ratio, 2),
+                    "struct_stop": struct_stop,
+                }),
+            })
+
+        # Strategy 1 (Track 2): DIV_BOTTOM (底背离 - exclude extreme falling-knife RSI12 <= 35, validated across 2023-2026)
         if not np.isnan(difs[-1]) and not np.isnan(rsis[-1]) and float(rsis[-1]) > 35.0 and row["limit_status"] == "NONE":
             recent_low_idx = int(np.argmin(lows[-15:])) + len(lows) - 15
             prior_low_idx = int(np.argmin(lows[-35:-15])) + len(lows) - 35
@@ -337,7 +406,8 @@ def run_screening_funnel(
                 matched_tags.append("DIV_BOTTOM")
                 matched_reasons.append(reason)
                 best_score = max(best_score, score)
-                struct_stop = _clamp_struct_stop(close, low_p * 0.985)
+                if lv_score is None:
+                    struct_stop = _clamp_struct_stop(close, low_p * 0.985)
                 atomic_signals.append({
                     "trade_date": trade_date,
                     "symbol": sym,
@@ -347,9 +417,10 @@ def run_screening_funnel(
                     "meta": json.dumps({"amt_mid": round(sc_amt_mid, 1), "struct_stop": struct_stop}),
                 })
 
-        # Strategy 2: N_PULLBACK (强股缩量N字回踩 - 反向分段 headroom + 跌破前高重罚 + G2 止损锚点 + 剔除空头死猫跳 & 市场恐慌日熔断)
+        # Strategy 2 (Track 2): N_PULLBACK (强股缩量N字回踩 — 仅在非防守市/非恐慌日/非空头态启用，堵死防守市闷杀漏洞)
         if (
-            not is_panic_day
+            regime != "DEFENSE"
+            and not is_panic_day
             and (pass_trend or is_bypass)
             and fsm["fsm_12_50"] != "BEAR"
             and len(highs) >= 22
@@ -387,11 +458,13 @@ def run_screening_funnel(
                 cand_stop = low_p * 0.985
                 if close > p60_before_imp and (close - p60_before_imp * 0.985) / max(close, 1e-6) >= 0.02:
                     cand_stop = max(cand_stop, p60_before_imp * 0.985)
-                struct_stop = _clamp_struct_stop(close, cand_stop)
+                npb_stop = _clamp_struct_stop(close, cand_stop)
+                if lv_score is None:
+                    struct_stop = npb_stop
 
                 reason = (
                     f"强股缩量回踩{support_name}({support_ma:.2f})，量比{vol_ratio:.2f}，"
-                    f"前高贴合分{sc_hr:.0f}/25，结构止损{struct_stop:.2f}"
+                    f"前高贴合分{sc_hr:.0f}/25，结构止损{npb_stop:.2f}"
                 )
                 matched_tags.append("N_PULLBACK")
                 matched_reasons.append(reason)
@@ -402,7 +475,7 @@ def run_screening_funnel(
                     "strategy_tag": "N_PULLBACK",
                     "base_score": score,
                     "trigger_reason": reason,
-                    "meta": json.dumps({"support": support_name, "vol_ratio": round(vol_ratio, 2), "struct_stop": struct_stop}),
+                    "meta": json.dumps({"support": support_name, "vol_ratio": round(vol_ratio, 2), "struct_stop": npb_stop}),
                 })
 
         # G3a: BREAKOUT is paused across all regimes (including OFFENSE) based on empirical t<-6 result
@@ -437,7 +510,8 @@ def run_screening_funnel(
             "trade_date": trade_date,
             "symbol": sym,
             "sector_name": sector_name,
-            "funnel_stage": 4 if in_top_sector else 3,
+            "lv_score": lv_score,
+            "funnel_stage": 4 if (lv_score is not None or in_top_sector) else 3,
             "is_bypass_trend": is_bypass,
             "is_tradable": True,
             "tags": json.dumps(matched_tags, ensure_ascii=False),
@@ -453,28 +527,50 @@ def run_screening_funnel(
             "ret_5d": None,
         })
 
-    # Adaptive Top 15% threshold + Sector Dedup (max 2 per sector) -> cap at max_picks_per_day (8~10)
+    # Dual-Track Selection:
+    # Track 1 (Primary): LOW_VOL_VALUE sorted by lv_score desc, max 1 per sector, up to 5 picks/day
+    # Track 2 (Legacy): DIV_BOTTOM + non-DEFENSE N_PULLBACK, Adaptive Top 15% + max 2 per sector, fill up to max_picks_per_day
     final_picks: list[dict] = []
+    chosen_syms: set[str] = set()
     if raw_picks:
-        scores = np.array([p["total_score"] for p in raw_picks], dtype=float)
-        cutoff = float(np.quantile(scores, 0.85)) if len(scores) >= 8 else 0.0
-
-        sorted_picks = sorted(raw_picks, key=lambda r: r["total_score"], reverse=True)
-        sector_counts: dict[str, int] = {}
-
-        for p in sorted_picks:
-            if p["total_score"] < cutoff and len(final_picks) >= 5:
-                continue
+        lv_cands = [p for p in raw_picks if p["lv_score"] is not None]
+        lv_cands.sort(key=lambda r: r["lv_score"], reverse=True)
+        lv_sec_counts: dict[str, int] = {}
+        lv_cap = min(5, max_picks_per_day)
+        for p in lv_cands:
             sec = p["sector_name"]
+            if sec and lv_sec_counts.get(sec, 0) >= 1:
+                continue
             if sec:
-                cnt = sector_counts.get(sec, 0)
-                if cnt >= settings.max_per_sector:
-                    continue
-                sector_counts[sec] = cnt + 1
-            p_clean = {k: v for k, v in p.items() if k != "sector_name"}
+                lv_sec_counts[sec] = lv_sec_counts.get(sec, 0) + 1
+            chosen_syms.add(p["symbol"])
+            p_clean = {k: v for k, v in p.items() if k not in ("sector_name", "lv_score")}
             final_picks.append(p_clean)
-            if len(final_picks) >= max_picks_per_day:
+            if len(final_picks) >= lv_cap:
                 break
+
+        legacy_cands = [p for p in raw_picks if p["lv_score"] is None and p["symbol"] not in chosen_syms]
+        if legacy_cands and len(final_picks) < max_picks_per_day:
+            scores = np.array([p["total_score"] for p in legacy_cands], dtype=float)
+            cutoff = float(np.quantile(scores, 0.85)) if len(scores) >= 8 else 0.0
+            sorted_legacy = sorted(legacy_cands, key=lambda r: r["total_score"], reverse=True)
+            sector_counts: dict[str, int] = {}
+            legacy_added = 0
+
+            for p in sorted_legacy:
+                if p["total_score"] < cutoff and legacy_added >= 5:
+                    continue
+                sec = p["sector_name"]
+                if sec:
+                    cnt = sector_counts.get(sec, 0)
+                    if cnt >= settings.max_per_sector:
+                        continue
+                    sector_counts[sec] = cnt + 1
+                p_clean = {k: v for k, v in p.items() if k not in ("sector_name", "lv_score")}
+                final_picks.append(p_clean)
+                legacy_added += 1
+                if len(final_picks) >= max_picks_per_day:
+                    break
 
     with db.transaction() as cur:
         cur.execute("DELETE FROM strategy_signals WHERE trade_date = ?", [trade_date])

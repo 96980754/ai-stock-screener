@@ -101,11 +101,13 @@ defineEmits(['select', 'tag-change', 'toggle-favorites-only'])
 
 const tagLabels = {
   ALL: '全部',
+  LOW_VOL_VALUE: '💎 低波价值',
   DIV_BOTTOM: '底背离',
   N_PULLBACK: 'N字回踩',
 }
-const tagHotkeys = { ALL: '按1', DIV_BOTTOM: '按2', N_PULLBACK: '按3' }
+const tagHotkeys = { ALL: '按1', LOW_VOL_VALUE: '按2', DIV_BOTTOM: '按3', N_PULLBACK: '按4' }
 const tagShort = {
+  LOW_VOL_VALUE: '💎低波价值',
   BREAKOUT: '突破', N_PULLBACK: 'N回踩', PULLBACK_MA20: '回踩', BOLL_SQUEEZE: '收口',
   DIV_BOTTOM: '底背离', LOW_LIQ: '低流·8折', TOP_SECTOR: '主线',
   HOLDER_CONC: '筹码集中',
@@ -215,6 +217,12 @@ function rrCls(rr) {
   border-radius: 4px;
   background: rgba(51, 65, 85, 0.6);
   color: #cbd5e1;
+}
+.tag-low-vol-value {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(251, 191, 36, 0.22));
+  border: 1px solid rgba(52, 211, 153, 0.6);
+  color: #fef08a;
+  font-weight: 700;
 }
 .tag-n-pullback { background: rgba(16, 185, 129, 0.16); color: #6ee7b7; }
 .tag-div-bottom { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }

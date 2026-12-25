@@ -190,7 +190,12 @@ def _tag_label(tags_raw) -> str:
             tags = []
     if not isinstance(tags, list):
         return ""
-    mapping = {"DIV_BOTTOM": "底背离", "N_PULLBACK": "N字回踩", "BREAKOUT": "突破"}
+    mapping = {
+        "LOW_VOL_VALUE": "💎低波价值",
+        "DIV_BOTTOM": "底背离",
+        "N_PULLBACK": "N字回踩",
+        "BREAKOUT": "突破",
+    }
     labels = [mapping[t] for t in tags if t in mapping]
     return "+".join(labels) or "形态"
 
@@ -251,7 +256,7 @@ def push_signals_bark(db, trade_date: dt.date, mode: str = "TAIL_1430") -> bool:
             FROM daily_picks p
             JOIN stock_basic s ON p.symbol = s.symbol
             WHERE p.trade_date = ?
-            ORDER BY p.total_score DESC
+            ORDER BY CASE WHEN p.tags LIKE '%LOW_VOL_VALUE%' THEN 0 ELSE 1 END, p.total_score DESC
             """,
             [trade_date],
         ).fetchall()
@@ -297,7 +302,7 @@ def push_open_validation_bark(db, signal_date: dt.date | None = None) -> bool:
             FROM daily_picks p
             JOIN stock_basic s ON p.symbol = s.symbol
             WHERE p.trade_date = ?
-            ORDER BY p.total_score DESC
+            ORDER BY CASE WHEN p.tags LIKE '%LOW_VOL_VALUE%' THEN 0 ELSE 1 END, p.total_score DESC
             """,
             [signal_date],
         ).fetchall()
