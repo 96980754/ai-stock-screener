@@ -408,106 +408,9 @@ def run_screening_funnel(
                 }),
             })
 
-        # Strategy 1 (Track 2): DIV_BOTTOM (底背离 - exclude extreme falling-knife RSI12 <= 35, validated across 2023-2026)
-        if not np.isnan(difs[-1]) and not np.isnan(rsis[-1]) and float(rsis[-1]) > 35.0 and row["limit_status"] == "NONE":
-            recent_low_idx = int(np.argmin(lows[-15:])) + len(lows) - 15
-            prior_low_idx = int(np.argmin(lows[-35:-15])) + len(lows) - 35
-            if (
-                recent_low_idx >= len(lows) - 4
-                and lows[recent_low_idx] <= lows[prior_low_idx] * 1.005
-                and (difs[recent_low_idx] > difs[prior_low_idx] or rsis[recent_low_idx] > rsis[prior_low_idx] + 2.0)
-                and 0.5 <= pct_chg <= 5.5
-                and close >= open_p
-            ):
-                div_raw_count += 1
-                dif_lift = max(0.0, (difs[recent_low_idx] - difs[prior_low_idx]) / (abs(difs[prior_low_idx]) + 0.05))
-                rsi_lift = max(0.0, (rsis[recent_low_idx] - rsis[prior_low_idx]) / 15.0)
-                hr_div = (prior_60_high - close) / close if prior_60_high > close * 1.01 else 0.25
-
-                sc_div = min(1.0, 0.35 * dif_lift + 0.65 * rsi_lift) * 40.0
-                sc_head = min(1.0, hr_div / 0.25) * 25.0
-                sc_sec = 15.0 if in_top_sector else 0.0
-                sc_bull = 10.0 if fsm["fsm_20_60"] == "BULL" else 0.0
-                score = round(sc_div + sc_head + sc_amt_mid + sc_sec + sc_bull, 2)
-
-                bull_note = "，多头回踩+10" if sc_bull > 0 else ""
-                reason = f"底背离温和收阳+{pct_chg:.1f}%（强度{sc_div:.0f}/40，成交适中分{sc_amt_mid:.0f}/20{bull_note}）"
-                matched_tags.append("DIV_BOTTOM")
-                matched_reasons.append(reason)
-                best_score = max(best_score, score)
-                if lv_score is None:
-                    struct_stop = _clamp_struct_stop(close, low_p * 0.985)
-                atomic_signals.append({
-                    "trade_date": trade_date,
-                    "symbol": sym,
-                    "strategy_tag": "DIV_BOTTOM",
-                    "base_score": score,
-                    "trigger_reason": reason,
-                    "meta": json.dumps({"amt_mid": round(sc_amt_mid, 1), "struct_stop": struct_stop}),
-                })
-
-        # Strategy 2 (Track 2): N_PULLBACK (强股缩量N字回踩 — 仅在非防守市/非恐慌日/非空头态启用，堵死防守市闷杀漏洞)
-        if (
-            regime != "DEFENSE"
-            and not is_panic_day
-            and (pass_trend or is_bypass)
-            and fsm["fsm_12_50"] != "BEAR"
-            and len(highs) >= 22
-            and ma20 > 0
-            and ma10 > 0
-            and row["limit_status"] == "NONE"
-        ):
-            prior_window_pcts = pcts[-9:-2]
-            had_impulse = len(prior_window_pcts) > 0 and float(np.max(prior_window_pcts)) >= 5.0
-            support_ma = ma10 if abs(low_p - ma10) < abs(low_p - ma20) else ma20
-            support_name = "MA10" if support_ma == ma10 else "MA20"
-            dist = abs(low_p - support_ma) / support_ma
-            near_support = dist <= 0.03 and close >= support_ma * 0.99
-            support_candle = (close >= open_p) or ((close - low_p) > (high_p - close) * 1.2)
-
-            if (
-                had_impulse
-                and near_support
-                and vol_ratio <= 0.88
-                and support_candle
-                and -2.5 < pct_chg <= 4.5
-                and close >= ma20 * 0.985
-            ):
-                sc_shrink = max(0.0, min(1.0, (0.90 - vol_ratio) / 0.30)) * 35.0
-                sc_hr = _n_pullback_headroom_score(low_p, prior_60_high)
-                p60_before_imp = float(np.max(highs[:-8])) if len(highs) > 10 else prior_60_high
-                recent_high = float(np.max(highs[-8:-1]))
-                if recent_high >= p60_before_imp * 0.995 and low_p < p60_before_imp * 0.97:
-                    sc_hr -= 10.0
-
-                sc_sec = 10.0 if in_top_sector else 0.0
-                score = round(sc_shrink + sc_hr + sc_amt_mid + sc_sec, 2)
-
-                # G2 fixed: anchor on pre-impulse breakout neckline ONLY when close is above it, clamped to [2.5%, 6.5%]
-                cand_stop = low_p * 0.985
-                if close > p60_before_imp and (close - p60_before_imp * 0.985) / max(close, 1e-6) >= 0.02:
-                    cand_stop = max(cand_stop, p60_before_imp * 0.985)
-                npb_stop = _clamp_struct_stop(close, cand_stop)
-                if lv_score is None:
-                    struct_stop = npb_stop
-
-                reason = (
-                    f"强股缩量回踩{support_name}({support_ma:.2f})，量比{vol_ratio:.2f}，"
-                    f"前高贴合分{sc_hr:.0f}/25，结构止损{npb_stop:.2f}"
-                )
-                matched_tags.append("N_PULLBACK")
-                matched_reasons.append(reason)
-                best_score = max(best_score, score)
-                atomic_signals.append({
-                    "trade_date": trade_date,
-                    "symbol": sym,
-                    "strategy_tag": "N_PULLBACK",
-                    "base_score": score,
-                    "trigger_reason": reason,
-                    "meta": json.dumps({"support": support_name, "vol_ratio": round(vol_ratio, 2), "struct_stop": npb_stop}),
-                })
-
-        # G3a: BREAKOUT is paused across all regimes (including OFFENSE) based on empirical t<-6 result
+        # Track 2 (DIV_BOTTOM & N_PULLBACK) is shut down permanently in live production
+        # (4-year 0.35% friction proof: Track 2 -5.9% / MDD -47.1% / 12.8% day-1 crash vs
+        #  pure Track 1 LOW_VOL_VALUE +47.4% / MDD -6.8% / 1.7% day-1 crash).
         if not matched_tags:
             continue
 
@@ -556,12 +459,8 @@ def run_screening_funnel(
             "ret_5d": None,
         })
 
-    # Dual-Track Selection with strict merged sector cap (<= max_per_sector across BOTH tracks):
-    # Track 1 (Primary): LOW_VOL_VALUE sorted by lv_score desc, max 1 per sector, up to 5 picks/day
-    # Track 2 (Legacy): DIV_BOTTOM + non-DEFENSE N_PULLBACK, Adaptive Top 15% + merged max 2 per sector, fill up to max_picks_per_day
+    # Pure Track 1 Selection: LOW_VOL_VALUE sorted by lv_score desc, max 1 per sector, up to 5 picks/day
     final_picks: list[dict] = []
-    chosen_syms: set[str] = set()
-    merged_sector_counts: dict[str, int] = {}
     if raw_picks:
         lv_cands = [p for p in raw_picks if p["lv_score"] is not None]
         lv_cands.sort(key=lambda r: r["lv_score"], reverse=True)
@@ -573,34 +472,10 @@ def run_screening_funnel(
                 continue
             if sec:
                 lv_sec_counts[sec] = lv_sec_counts.get(sec, 0) + 1
-                merged_sector_counts[sec] = merged_sector_counts.get(sec, 0) + 1
-            chosen_syms.add(p["symbol"])
             p_clean = {k: v for k, v in p.items() if k not in ("sector_name", "lv_score")}
             final_picks.append(p_clean)
             if len(final_picks) >= lv_cap:
                 break
-
-        legacy_cands = [p for p in raw_picks if p["lv_score"] is None and p["symbol"] not in chosen_syms]
-        if legacy_cands and len(final_picks) < max_picks_per_day:
-            scores = np.array([p["total_score"] for p in legacy_cands], dtype=float)
-            cutoff = float(np.quantile(scores, 0.85)) if len(scores) >= 8 else 0.0
-            sorted_legacy = sorted(legacy_cands, key=lambda r: r["total_score"], reverse=True)
-            legacy_added = 0
-
-            for p in sorted_legacy:
-                if p["total_score"] < cutoff and legacy_added >= 5:
-                    continue
-                sec = p["sector_name"]
-                if sec:
-                    cnt = merged_sector_counts.get(sec, 0)
-                    if cnt >= settings.max_per_sector:
-                        continue
-                    merged_sector_counts[sec] = cnt + 1
-                p_clean = {k: v for k, v in p.items() if k not in ("sector_name", "lv_score")}
-                final_picks.append(p_clean)
-                legacy_added += 1
-                if len(final_picks) >= max_picks_per_day:
-                    break
 
     with db.transaction() as cur:
         cur.execute("DELETE FROM strategy_signals WHERE trade_date = ?", [trade_date])

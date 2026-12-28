@@ -91,11 +91,12 @@ def seed_demo_data(end_date: dt.date | None = None, db: DuckDBManager = db_manag
             prices[-3] = plateau * 0.97
             prices[-2] = plateau * 0.985
             prices[-1] = plateau * 1.045
-        elif idx in (1, 6, 10):  # PULLBACK_MA20
-            ma20_est = float(np.mean(prices[-21:-1]))
-            for k in range(-6, -1):
-                prices[k] = ma20_est * (1.035 + 0.005 * abs(k))
-            prices[-1] = ma20_est * 1.004
+        elif idx in (1, 6, 10):  # LOW_VOL_VALUE (gentle low-vol uptrend pulling back to MA20)
+            base_lv = 12.0 + idx * 0.5
+            for k in range(len(prices)):
+                prices[k] = base_lv + k * 0.08
+            ma20_est = float(np.mean(prices[-20:]))
+            prices[-1] = ma20_est * 1.005
         elif idx in (2, 7, 14):  # BOLL_SQUEEZE
             anchor = float(np.mean(prices[-30:-18]))
             for k in range(-22, -1):
@@ -156,7 +157,41 @@ def seed_demo_data(end_date: dt.date | None = None, db: DuckDBManager = db_manag
     stocks_df = pd.DataFrame(stocks_rows)
     bars_df = pd.DataFrame(bars_rows)
 
+    fund_rows = []
+    for idx in (1, 6, 10):
+        sym = stocks_rows[idx]["symbol"]
+        last_close = float(bars_rows[(idx + 1) * len(trade_dates) - 1]["close"])
+        fund_rows.append({
+            "symbol": sym,
+            "holders": 45000 + idx * 1000,
+            "holder_chg_pct": -8.5,
+            "gdhs_ann_date": end_date - dt.timedelta(days=15),
+            "roe": 11.5 + idx * 0.3,
+            "bps": round(last_close / 1.5, 3),
+            "profit_yoy": 18.0,
+            "gross_margin": 32.0,
+            "industry": stocks_rows[idx]["sector_name"],
+            "yjbb_ann_date": end_date - dt.timedelta(days=20),
+        })
+    fund_df = pd.DataFrame(fund_rows)
+
     with db.transaction() as cur:
+        cur.register("tmp_fund", fund_df)
+        cur.execute("""
+            INSERT INTO stock_fundamentals (
+                symbol, holders, holder_chg_pct, gdhs_ann_date,
+                roe, bps, profit_yoy, gross_margin, industry, yjbb_ann_date, updated_at
+            )
+            SELECT *, CURRENT_TIMESTAMP AS updated_at FROM tmp_fund
+            ON CONFLICT (symbol) DO UPDATE SET
+                holders = EXCLUDED.holders,
+                holder_chg_pct = EXCLUDED.holder_chg_pct,
+                roe = EXCLUDED.roe,
+                bps = EXCLUDED.bps,
+                updated_at = EXCLUDED.updated_at
+        """)
+        cur.unregister("tmp_fund")
+
         cur.register("tmp_s", stocks_df)
         cur.execute("""
             INSERT INTO stock_basic (

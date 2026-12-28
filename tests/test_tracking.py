@@ -497,3 +497,45 @@ def test_market_regime_hysteresis(tmp_path: Path):
         assert compute_market_regime(d3, db=mgr) == ("NEUTRAL", 0.4)
     finally:
         mgr.close()
+
+
+def test_urgent_stop_loss_bark_alarm(tmp_path: Path, monkeypatch):
+    """Verify push_urgent_stop_loss_bark triggers alarm/timeSensitive Bark push for SL_NEXT_OPEN."""
+    from app.etl import alerts as alerts_mod
+
+    mgr = DuckDBManager(db_path=tmp_path / "sl_alarm.duckdb")
+    mgr.initialize()
+    captured: list[dict] = []
+    monkeypatch.setattr(alerts_mod, "send_bark", lambda **kw: (captured.append(kw) or True))
+    monkeypatch.setattr(alerts_mod, "send_wxpusher", lambda **kw: False)
+
+    try:
+        today = dt.date.today()
+        sig_d = today - dt.timedelta(days=3)
+        d1 = today - dt.timedelta(days=1)
+        with mgr.transaction() as cur:
+            cur.execute(
+                "INSERT INTO stock_basic (symbol, name, market, board, sector_name) VALUES ('603037.SH', '凯众股份', 'SH', 'MAIN', '汽配')"
+            )
+            cur.execute(
+                """
+                INSERT INTO daily_picks (
+                    trade_date, symbol, funnel_stage, tags, reasons,
+                    base_score, bonus_score, total_score, close_at_signal, struct_stop, take_profit,
+                    next_open, open_verdict, exit_status
+                ) VALUES (?, '603037.SH', 4, '["LOW_VOL_VALUE"]', '[]', 50, 0, 50, 11.36, 10.83, 12.50, 11.30, 'BUY_OK', 'SL_NEXT_OPEN')
+                """,
+                [sig_d],
+            )
+            cur.execute(
+                "INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount) VALUES ('603037.SH', ?, 11.30, 11.45, 10.45, 10.52, 1000000, 11000000)",
+                [d1],
+            )
+        assert alerts_mod.push_urgent_stop_loss_bark(mgr) is True
+        assert len(captured) == 1
+        assert captured[0]["level"] == "timeSensitive"
+        assert captured[0]["sound"] == "alarm"
+        assert "凯众股份" in captured[0]["body"]
+        assert "紧急止损" in captured[0]["title"]
+    finally:
+        mgr.close()

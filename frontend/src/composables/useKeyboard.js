@@ -7,7 +7,7 @@ import { ref, onMounted, onUnmounted } from 'vue'
  * f     → toggle favorite on current stock
  */
 export function useKeyboard({ onPrev, onNext, onTagSwitch, onToggleFavorite }) {
-  const tagMap = { '1': 'ALL', '2': 'LOW_VOL_VALUE', '3': 'DIV_BOTTOM', '4': 'N_PULLBACK' }
+  const tagMap = { '1': 'ALL', '2': 'LOW_VOL_VALUE' }
 
   function handler(e) {
     // Skip when user is typing in input/textarea

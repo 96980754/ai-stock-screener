@@ -21,11 +21,11 @@
           <small v-if="favoritesCount != null">({{ favoritesCount }})</small>
         </button>
       </div>
-      <div class="portfolio-guard" title="主轨💎相对低波(20日日波动≤2.6%，约年化≤41%)优先占槽；总持仓≤6槽、单日新开≤3只、同行业合并≤2只；1R=总资金1%(单票≤20%)；防守市总仓≤30%/震荡≤60%/进攻≤70%">
-        <span>🛡️ 槽位≤6</span>
-        <span>单日≤3</span>
-        <span>💎优先</span>
-        <span>1R=1%·单票≤20%</span>
+      <div class="portfolio-guard" title="已下线次轨底背离/N回踩，仅保留4年验证主轨💎相对低波(20日日波动≤2.6%，约年化≤41%)；总持仓≤6槽、单日新开≤3只、每行业≤1只；1R=总资金1%(单票≤20%)；T+1破止损次日09:26红色强平告警">
+        <span>🛡️ 仅💎主轨</span>
+        <span>槽位≤6·行业≤1</span>
+        <span>1R=1%·≤20%</span>
+        <span>09:26破位强警</span>
       </div>
     </div>
 
@@ -108,10 +108,8 @@ defineEmits(['select', 'tag-change', 'toggle-favorites-only'])
 const tagLabels = {
   ALL: '全部',
   LOW_VOL_VALUE: '💎 低波价值',
-  DIV_BOTTOM: '底背离',
-  N_PULLBACK: 'N字回踩',
 }
-const tagHotkeys = { ALL: '按1', LOW_VOL_VALUE: '按2', DIV_BOTTOM: '按3', N_PULLBACK: '按4' }
+const tagHotkeys = { ALL: '按1', LOW_VOL_VALUE: '按2' }
 const tagShort = {
   LOW_VOL_VALUE: '💎低波价值',
   BREAKOUT: '突破', N_PULLBACK: 'N回踩', PULLBACK_MA20: '回踩', BOLL_SQUEEZE: '收口',

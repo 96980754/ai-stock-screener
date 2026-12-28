@@ -46,6 +46,8 @@ def send_bark(
     group: str | None = None,
     url: str | None = None,
     ttl: int = 600,
+    level: str | None = None,
+    sound: str | None = None,
 ) -> bool:
     """Send push notification via Bark (api.day.app)."""
     base = settings.bark_url.strip().rstrip("/")
@@ -59,6 +61,10 @@ def send_bark(
     params = {"group": grp, "ttl": str(ttl)}
     if target_url:
         params["url"] = target_url
+    if level:
+        params["level"] = level
+    if sound:
+        params["sound"] = sound
     try:
         with httpx.Client(timeout=10.0) as client:
             resp = client.get(endpoint, params=params)
@@ -362,6 +368,80 @@ def push_open_validation_bark(db, signal_date: dt.date | None = None) -> bool:
         + "".join(tr_list)
         + "</tbody></table>"
         "<p style='margin:10px 0 0;font-size:12px;color:#64748b;'>点击下方原文查看完整 K 线与止损线。</p></div>"
+    )
+    wx_ok = send_wxpusher(summary=title, html_content=wx_html)
+    return bark_ok or wx_ok
+
+
+def push_urgent_stop_loss_bark(db) -> bool:
+    """Send urgent 09:26 alarm for any active BUY_OK pick whose T+1 close broke struct_stop (SL_NEXT_OPEN)."""
+    cutoff = dt.date.today() - dt.timedelta(days=45)
+    with db.cursor() as cur:
+        rows = cur.execute(
+            """
+            WITH latest_bar AS (
+                SELECT symbol, trade_date AS last_dt, close AS last_close,
+                       ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY trade_date DESC) AS rn
+                FROM daily_bars
+            )
+            SELECT
+                p.trade_date, p.symbol, s.name, p.next_open, p.struct_stop,
+                lb.last_close, lb.last_dt, p.exit_status
+            FROM daily_picks p
+            JOIN stock_basic s ON p.symbol = s.symbol
+            LEFT JOIN latest_bar lb ON p.symbol = lb.symbol AND lb.rn = 1
+            WHERE p.trade_date >= ?
+              AND p.open_verdict = 'BUY_OK'
+              AND p.struct_stop IS NOT NULL AND p.struct_stop > 0
+              AND (
+                  p.exit_status = 'SL_NEXT_OPEN'
+                  OR (p.exit_status = 'HOLDING' AND lb.last_close IS NOT NULL AND lb.last_close <= p.struct_stop)
+              )
+            ORDER BY p.trade_date DESC
+            """,
+            [cutoff],
+        ).fetchall()
+
+    if not rows:
+        return False
+
+    title = f"🚨【09:26紧急止损】{len(rows)} 只已破止损·开盘市价平"
+    lines = ["以下持仓昨日收盘已跌破止损位，今早09:30开盘无条件止损："]
+    tr_list = []
+    for sig_d, sym, name, entry_px, stop_px, last_cl, last_dt, ex_st in rows[:10]:
+        code = sym.split(".")[0]
+        ref_px = last_cl if last_cl is not None else entry_px
+        pnl_str = f" (浮亏{(last_cl / entry_px - 1) * 100:+.1f}%)" if (entry_px and last_cl) else ""
+        lines.append(f"🛑 {name}({code}) 信号日{sig_d} 止损{stop_px:.2f} 昨收{ref_px:.2f}{pnl_str}")
+        tr_list.append(
+            f"<tr style='border-bottom:1px solid #fecaca;'>"
+            f"<td style='padding:6px 4px;'><b>{html.escape(name)}</b><br><small style='color:#64748b;'>{code} · {sig_d}</small></td>"
+            f"<td style='padding:6px 4px;text-align:right;color:#dc2626;font-weight:700;'>{stop_px:.2f}</td>"
+            f"<td style='padding:6px 4px;text-align:right;'>{ref_px:.2f}{pnl_str}</td>"
+            f"</tr>"
+        )
+    body = "\n".join(lines)
+    bark_ok = send_bark(
+        title=title,
+        body=body,
+        group=settings.bark_group,
+        ttl=3600,
+        level="timeSensitive",
+        sound="alarm",
+    )
+    wx_html = (
+        f"<div style='font-family:-apple-system,sans-serif;font-size:14px;color:#7f1d1d;'>"
+        f"<h3 style='margin:0 0 8px;color:#dc2626;'>🚨 09:26 紧急止损预警（{len(rows)} 只）</h3>"
+        f"<p style='margin:0 0 10px;color:#991b1b;font-size:13px;'>"
+        f"以下标的 <b>T+1 收盘已跌破结构止损位</b>，按铁律今早 09:30 开盘无条件市价止损，绝不死扛隔夜：</p>"
+        "<table style='width:100%;border-collapse:collapse;font-size:13px;background:#fef2f2;'>"
+        "<thead><tr style='background:#fee2e2;color:#991b1b;'>"
+        "<th style='padding:6px 4px;text-align:left;'>标的</th>"
+        "<th style='padding:6px 4px;text-align:right;'>止损位</th>"
+        "<th style='padding:6px 4px;text-align:right;'>最新收盘</th>"
+        "</tr></thead><tbody>"
+        + "".join(tr_list)
+        + "</tbody></table></div>"
     )
     wx_ok = send_wxpusher(summary=title, html_content=wx_html)
     return bark_ok or wx_ok
