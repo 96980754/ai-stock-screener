@@ -384,13 +384,22 @@
                       <span v-if="row.exit_status === 'TP_HIT'" class="exit-tp">
                         🎯 {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
                       </span>
+                      <span v-else-if="row.exit_status === 'BE_HIT'" class="exit-be">
+                        🛡️ {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
+                      </span>
                       <span v-else-if="row.exit_status === 'SL_HIT'" class="exit-sl">
                         🛑 {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
+                      </span>
+                      <span v-else-if="row.exit_status === 'SL_NEXT_OPEN'" class="exit-sl">
+                        {{ row.exit_label }}
                       </span>
                       <span v-else-if="row.exit_status === 'TIME_EXIT'" class="exit-time">
                         ⌛ {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
                       </span>
-                      <span v-else-if="row.exit_status === 'HOLDING'" class="exit-hold">⏳ 持有中</span>
+                      <span v-else-if="row.exit_status === 'SKIPPED'" class="muted">未触发</span>
+                      <span v-else-if="row.exit_status === 'HOLDING'" :class="row.be_armed ? 'exit-be' : 'exit-hold'">
+                        {{ row.be_armed ? `🛡️ 保本持有(止损${fmtNum(row.effective_stop)})` : '⏳ 持有中' }}
+                      </span>
                       <span v-else class="muted">待开盘</span>
                     </td>
                   </tr>
@@ -430,9 +439,13 @@
                     ⚖ {{ fmtRR(calcRowRR(row, true)) }}
                   </span>
                   <span v-if="row.exit_status === 'TP_HIT'" class="exit-tp">🎯 {{ row.exit_label }}</span>
+                  <span v-else-if="row.exit_status === 'BE_HIT'" class="exit-be">🛡️ {{ row.exit_label }}</span>
                   <span v-else-if="row.exit_status === 'SL_HIT'" class="exit-sl">🛑 {{ row.exit_label }}</span>
+                  <span v-else-if="row.exit_status === 'SL_NEXT_OPEN'" class="exit-sl">{{ row.exit_label }}</span>
                   <span v-else-if="row.exit_status === 'TIME_EXIT'" class="exit-time">⌛ {{ row.exit_label }}</span>
-                  <span v-else-if="row.exit_status === 'HOLDING'" class="exit-hold">⏳ 持有中</span>
+                  <span v-else-if="row.exit_status === 'HOLDING'" :class="row.be_armed ? 'exit-be' : 'exit-hold'">
+                    {{ row.be_armed ? `🛡️ 保本${fmtNum(row.effective_stop)}` : '⏳ 持有中' }}
+                  </span>
                 </div>
                 <div class="mc-ret-grid num">
                   <div class="mc-cell">
@@ -532,13 +545,20 @@
                 <span v-if="row.exit_status === 'TP_HIT'" class="exit-tp">
                   🎯 {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
                 </span>
+                <span v-else-if="row.exit_status === 'BE_HIT'" class="exit-be">
+                  🛡️ {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
+                </span>
                 <span v-else-if="row.exit_status === 'SL_HIT'" class="exit-sl">
                   🛑 {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
                 </span>
+                <span v-else-if="row.exit_status === 'SL_NEXT_OPEN'" class="exit-sl">{{ row.exit_label }}</span>
                 <span v-else-if="row.exit_status === 'TIME_EXIT'" class="exit-time">
                   ⌛ {{ row.exit_label }}<small v-if="row.exit_ret != null"> ({{ fmtPct(row.exit_ret) }})</small>
                 </span>
-                <span v-else-if="row.exit_status === 'HOLDING'" class="exit-hold">⏳ 持有中</span>
+                <span v-else-if="row.exit_status === 'SKIPPED'" class="muted">未触发</span>
+                <span v-else-if="row.exit_status === 'HOLDING'" :class="row.be_armed ? 'exit-be' : 'exit-hold'">
+                  {{ row.be_armed ? `🛡️ 保本持有(${fmtNum(row.effective_stop)})` : '⏳ 持有中' }}
+                </span>
                 <span v-else class="muted">待开盘</span>
               </td>
             </tr>
@@ -1215,6 +1235,16 @@ onMounted(loadData)
   background: rgba(239, 68, 68, 0.16);
   border: 1px solid rgba(248, 113, 113, 0.45);
   color: #fecaca;
+  font-weight: 700;
+  font-size: 11px;
+}
+.exit-be {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  color: #fde68a;
   font-weight: 700;
   font-size: 11px;
 }

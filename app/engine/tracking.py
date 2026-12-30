@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import logging
 import urllib.request
 from typing import Any
@@ -181,7 +182,7 @@ def backfill_signal_tracking(
 
         active_picks = [
             p for p in picks
-            if force or p[6] not in ("TP_HIT", "SL_HIT", "TIME_EXIT", "SKIPPED")
+            if force or p[6] not in ("TP_HIT", "SL_HIT", "BE_HIT", "TIME_EXIT", "SKIPPED")
         ]
         if not active_picks:
             return {"updated": 0, "skipped_closed": len(picks)}
@@ -239,17 +240,41 @@ def backfill_signal_tracking(
             exit_status = "SKIPPED"
             exit_date = t1_date
             exit_ret = None
+            be_armed = False
+            effective_stop = struct_stop
         else:
-            # Simulate chronological TP / SL trigger respecting A-share T+1 (sellable from idx >= 1)
+            # Parse tags to enable zero-lookahead +6% EOD breakeven protection on LOW_VOL_VALUE
+            if isinstance(tags, str):
+                try:
+                    tag_list = json.loads(tags)
+                except Exception:
+                    tag_list = [tags]
+            else:
+                tag_list = list(tags or [])
+            use_be_protect = "LOW_VOL_VALUE" in tag_list
+
+            # Simulate chronological TP / BE / SL trigger respecting A-share T+1 (sellable from idx >= 1)
             # + T+1 close stop-breach unconditional exit at T+2 open + one-word limit-down lock deferral
             t1_broken = bool(struct_stop and struct_stop > 0 and t1_close <= struct_stop)
             exit_status = "SL_NEXT_OPEN" if (t1_broken and len(future15) == 1) else "HOLDING"
             exit_date = None
             exit_ret = None
+            init_stop = float(struct_stop) if (struct_stop is not None and struct_stop > 0) else 0.0
+            dyn_stop = init_stop
+            be_armed = False
+            peak_prev_close = t1_close
             if t1_open > 0:
                 for idx in range(1, len(future15)):
-                    b_date, bo, bh, bl, _ = future15[idx]
+                    b_date, bo, bh, bl, bc = future15[idx]
                     prev_close = future15[idx - 1][4]
+                    # Update zero-lookahead breakeven stop using STRICTLY prior trading day's EOD close
+                    if use_be_protect:
+                        if prev_close > peak_prev_close:
+                            peak_prev_close = prev_close
+                        if peak_prev_close >= t1_open * 1.06:
+                            be_armed = True
+                            dyn_stop = max(dyn_stop, round(t1_open * 1.005, 3))
+
                     # One-word limit-down: cannot sell today, defer to next tradable bar
                     if bh == bl and prev_close > 0 and (bo / prev_close - 1.0) <= -0.095:
                         continue
@@ -258,8 +283,8 @@ def backfill_signal_tracking(
                         exit_date = b_date
                         exit_ret = round((bo / t1_open - 1.0) * 100.0, 2)
                         break
-                    if struct_stop and struct_stop > 0 and bo <= struct_stop:
-                        exit_status = "SL_HIT"
+                    if dyn_stop > 0 and bo <= dyn_stop:
+                        exit_status = "BE_HIT" if (be_armed and dyn_stop > init_stop) else "SL_HIT"
                         exit_date = b_date
                         exit_ret = round((bo / t1_open - 1.0) * 100.0, 2)
                         break
@@ -268,10 +293,10 @@ def backfill_signal_tracking(
                         exit_date = b_date
                         exit_ret = round((bo / t1_open - 1.0) * 100.0, 2)
                         break
-                    if struct_stop and struct_stop > 0 and bl <= struct_stop:
-                        exit_status = "SL_HIT"
+                    if dyn_stop > 0 and bl <= dyn_stop:
+                        exit_status = "BE_HIT" if (be_armed and dyn_stop > init_stop) else "SL_HIT"
                         exit_date = b_date
-                        exit_ret = round((struct_stop / t1_open - 1.0) * 100.0, 2)
+                        exit_ret = round((dyn_stop / t1_open - 1.0) * 100.0, 2)
                         break
                     if tp > 0 and bh >= tp:
                         exit_status = "TP_HIT"
@@ -279,12 +304,23 @@ def backfill_signal_tracking(
                         exit_ret = round((tp / t1_open - 1.0) * 100.0, 2)
                         break
 
+                # For still-HOLDING LOW_VOL_VALUE positions, also check latest EOD close to arm tomorrow's BE stop
+                if exit_status == "HOLDING" and use_be_protect:
+                    last_eod_close = future15[-1][4]
+                    if last_eod_close > peak_prev_close:
+                        peak_prev_close = last_eod_close
+                    if peak_prev_close >= t1_open * 1.06:
+                        be_armed = True
+                        dyn_stop = max(dyn_stop, round(t1_open * 1.005, 3))
+
                 # Auto-close zombie holdings at T+15 close if neither TP nor SL triggered in 15 trading days
                 if exit_status in ("HOLDING", "SL_NEXT_OPEN") and len(future15) >= 15:
                     b_date, _, _, _, bc = future15[14]
                     exit_status = "TIME_EXIT"
                     exit_date = b_date
                     exit_ret = round((bc / t1_open - 1.0) * 100.0, 2)
+
+            effective_stop = round(dyn_stop, 3) if dyn_stop > 0 else struct_stop
 
         updates.append((
             tp,
@@ -302,6 +338,8 @@ def backfill_signal_tracking(
             exit_status,
             exit_date,
             exit_ret,
+            be_armed,
+            effective_stop,
             sig_date,
             sym,
         ))
@@ -331,7 +369,9 @@ def backfill_signal_tracking(
                         hit_stop_5d = ?,
                         exit_status = ?,
                         exit_date = ?,
-                        exit_ret = ?
+                        exit_ret = ?,
+                        be_armed = ?,
+                        effective_stop = ?
                     WHERE trade_date = ? AND symbol = ?
                     """,
                     updates,

@@ -63,11 +63,18 @@ class DuckDBManager:
                 "exit_status VARCHAR",
                 "exit_date DATE",
                 "exit_ret DOUBLE",
+                "be_armed BOOLEAN DEFAULT FALSE",
+                "effective_stop DOUBLE",
                 "live_price DOUBLE",
                 "live_pct DOUBLE",
                 "live_updated_at TIMESTAMP",
             ):
                 self._conn.execute(f"ALTER TABLE daily_picks ADD COLUMN IF NOT EXISTS {col_def}")
+            for col_def in (
+                "roe_ann DOUBLE",
+                "yjbb_report_date DATE",
+            ):
+                self._conn.execute(f"ALTER TABLE stock_fundamentals ADD COLUMN IF NOT EXISTS {col_def}")
 
     @contextmanager
     def cursor(self) -> Iterator[duckdb.DuckDBPyConnection]:

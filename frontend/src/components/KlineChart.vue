@@ -8,12 +8,14 @@
         <span class="sector-badge" v-if="stock.sector_name">{{ stock.sector_name }}</span>
         <span
           class="fund-banner"
-          v-if="stock.holder_chg_pct != null || stock.roe != null || stock.pb != null"
+          v-if="stock.holder_chg_pct != null || stock.roe_ann != null || stock.roe != null || stock.pb != null"
         >
           <span v-if="stock.holder_chg_pct != null" :class="stock.holder_chg_pct < 0 ? 'fb-good' : 'fb-warn'">
             户数{{ stock.holder_chg_pct > 0 ? '+' : '' }}{{ stock.holder_chg_pct.toFixed(1) }}%
           </span>
-          <span v-if="stock.roe != null">ROE {{ stock.roe.toFixed(1) }}%</span>
+          <span v-if="stock.roe_ann != null || stock.roe != null">
+            {{ stock.roe_ann != null ? '年化ROE' : 'ROE' }} {{ (stock.roe_ann ?? stock.roe).toFixed(1) }}%
+          </span>
           <span v-if="stock.pb != null">PB {{ stock.pb.toFixed(2) }}</span>
         </span>
         <button class="fav-btn" :class="{ favorited: stock.is_favorited }" @click="$emit('toggle-favorite')" title="收藏/取消收藏 (F)">

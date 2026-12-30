@@ -32,13 +32,16 @@ def sync_stock_fundamentals(
     db: DuckDBManager = db_manager,
     today: dt.date | None = None,
     fill_empty_sector: bool = True,
+    unify_sector: bool = True,
 ) -> dict:
     """Sync latest published shareholder counts (gdhs) and quarterly financials (yjbb).
 
-    Strictly filters announcement dates <= today (point-in-time) and merges the newest
-    available record per symbol across the two most recent completed quarters.
+    Strictly filters announcement dates <= today (point-in-time), annualizes cumulative
+    report-period ROE (Q1*4, H1*2, Q3*4/3, Annual*1), and standardizes stock_basic.sector_name
+    to Eastmoney Shenwan Level-2 industry labels so mixed taxonomies cannot bypass dedup.
     """
     import akshare as ak
+    from app.engine.sectors import annualize_roe
 
     ref_date = today or dt.date.today()
     quarters = _recent_quarters(ref_date, count=2)
@@ -49,6 +52,7 @@ def sync_stock_fundamentals(
     yjbb_frames: list[pd.DataFrame] = []
 
     for q in quarters_asc:
+        report_dt = dt.date(int(q[:4]), int(q[4:6]), int(q[6:8]))
         try:
             df_g = ak.stock_zh_a_gdhs(symbol=q)
             if df_g is not None and not df_g.empty:
@@ -67,13 +71,16 @@ def sync_stock_fundamentals(
         try:
             df_y = ak.stock_yjbb_em(date=q)
             if df_y is not None and not df_y.empty:
+                raw_roe = pd.to_numeric(df_y["净资产收益率"], errors="coerce")
                 sub_y = pd.DataFrame({
                     "symbol": df_y["股票代码"].map(normalize_symbol),
-                    "roe": pd.to_numeric(df_y["净资产收益率"], errors="coerce"),
+                    "roe": raw_roe,
+                    "roe_ann": raw_roe.map(lambda v: annualize_roe(v, report_dt)),
                     "bps": pd.to_numeric(df_y["每股净资产"], errors="coerce"),
                     "profit_yoy": pd.to_numeric(df_y["净利润-同比增长"], errors="coerce"),
                     "gross_margin": pd.to_numeric(df_y["销售毛利率"], errors="coerce"),
                     "industry": df_y["所处行业"].fillna("").astype(str).str.strip(),
+                    "yjbb_report_date": report_dt,
                     "yjbb_ann_date": pd.to_datetime(df_y["最新公告日期"], errors="coerce").dt.date,
                 })
                 sub_y = sub_y.dropna(subset=["yjbb_ann_date"])
@@ -94,10 +101,10 @@ def sync_stock_fundamentals(
     )
     yjbb_all = (
         pd.concat(yjbb_frames, ignore_index=True)
-        .sort_values("yjbb_ann_date")
+        .sort_values(["yjbb_ann_date", "yjbb_report_date"])
         .drop_duplicates("symbol", keep="last")
         if yjbb_frames
-        else pd.DataFrame(columns=["symbol", "roe", "bps", "profit_yoy", "gross_margin", "industry", "yjbb_ann_date"])
+        else pd.DataFrame(columns=["symbol", "roe", "roe_ann", "bps", "profit_yoy", "gross_margin", "industry", "yjbb_report_date", "yjbb_ann_date"])
     )
 
     merged = pd.merge(gdhs_all, yjbb_all, on="symbol", how="outer")
@@ -107,7 +114,8 @@ def sync_stock_fundamentals(
 
     cols = [
         "symbol", "holders", "holder_chg_pct", "gdhs_ann_date",
-        "roe", "bps", "profit_yoy", "gross_margin", "industry", "yjbb_ann_date", "updated_at",
+        "roe", "roe_ann", "bps", "profit_yoy", "gross_margin", "industry",
+        "yjbb_report_date", "yjbb_ann_date", "updated_at",
     ]
     write_df = merged[cols].copy()
 
@@ -117,43 +125,47 @@ def sync_stock_fundamentals(
         cur.execute("""
             INSERT INTO stock_fundamentals (
                 symbol, holders, holder_chg_pct, gdhs_ann_date,
-                roe, bps, profit_yoy, gross_margin, industry, yjbb_ann_date, updated_at
+                roe, roe_ann, bps, profit_yoy, gross_margin, industry,
+                yjbb_report_date, yjbb_ann_date, updated_at
             )
             SELECT
                 symbol, holders, holder_chg_pct, gdhs_ann_date,
-                roe, bps, profit_yoy, gross_margin, industry, yjbb_ann_date, updated_at
+                roe, roe_ann, bps, profit_yoy, gross_margin, industry,
+                yjbb_report_date, yjbb_ann_date, updated_at
             FROM tmp_fund
             ON CONFLICT (symbol) DO UPDATE SET
                 holders = COALESCE(EXCLUDED.holders, stock_fundamentals.holders),
                 holder_chg_pct = COALESCE(EXCLUDED.holder_chg_pct, stock_fundamentals.holder_chg_pct),
                 gdhs_ann_date = COALESCE(EXCLUDED.gdhs_ann_date, stock_fundamentals.gdhs_ann_date),
                 roe = COALESCE(EXCLUDED.roe, stock_fundamentals.roe),
+                roe_ann = COALESCE(EXCLUDED.roe_ann, stock_fundamentals.roe_ann),
                 bps = COALESCE(EXCLUDED.bps, stock_fundamentals.bps),
                 profit_yoy = COALESCE(EXCLUDED.profit_yoy, stock_fundamentals.profit_yoy),
                 gross_margin = COALESCE(EXCLUDED.gross_margin, stock_fundamentals.gross_margin),
                 industry = CASE WHEN EXCLUDED.industry <> '' THEN EXCLUDED.industry ELSE stock_fundamentals.industry END,
+                yjbb_report_date = COALESCE(EXCLUDED.yjbb_report_date, stock_fundamentals.yjbb_report_date),
                 yjbb_ann_date = COALESCE(EXCLUDED.yjbb_ann_date, stock_fundamentals.yjbb_ann_date),
                 updated_at = EXCLUDED.updated_at
         """)
         cur.unregister("tmp_fund")
 
-        if fill_empty_sector:
-            before_row = cur.execute(
-                "SELECT COUNT(*) FROM stock_basic WHERE COALESCE(sector_name, '') = ''"
+        if unify_sector or fill_empty_sector:
+            cond = (
+                "COALESCE(f.industry, '') <> '' AND COALESCE(s.sector_name, '') <> f.industry"
+                if unify_sector
+                else "COALESCE(s.sector_name, '') = '' AND COALESCE(f.industry, '') <> ''"
+            )
+            cnt_row = cur.execute(
+                f"SELECT COUNT(*) FROM stock_basic s JOIN stock_fundamentals f ON s.symbol = f.symbol WHERE {cond}"
             ).fetchone()
-            cur.execute("""
+            cur.execute(f"""
                 UPDATE stock_basic AS s
                 SET sector_name = f.industry
                 FROM stock_fundamentals AS f
                 WHERE s.symbol = f.symbol
-                  AND COALESCE(s.sector_name, '') = ''
-                  AND COALESCE(f.industry, '') <> ''
+                  AND {cond}
             """)
-            after_row = cur.execute(
-                "SELECT COUNT(*) FROM stock_basic WHERE COALESCE(sector_name, '') = ''"
-            ).fetchone()
-            if before_row and after_row:
-                sectors_filled = int(before_row[0]) - int(after_row[0])
+            sectors_filled = int(cnt_row[0]) if cnt_row else 0
 
     return {
         "status": "SUCCESS",

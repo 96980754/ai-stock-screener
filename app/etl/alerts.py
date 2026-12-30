@@ -268,9 +268,13 @@ def push_signals_bark(db, trade_date: dt.date, mode: str = "TAIL_1430") -> bool:
         ).fetchall()
 
     prefix = "14:30尾盘预演" if mode == "TAIL_1430" else "盘后正式复盘"
-    title = f"【{prefix}】{regime_cn} · 命中 {len(rows)} 只"
+    ice_note = " · ❄️极冰点暂停" if pct_ma20 < 0.15 else ""
+    title = f"【{prefix}】{regime_cn}{ice_note} · 命中 {len(rows)} 只"
     if not rows:
-        body = f"{trade_date} 站上MA20 {pct_ma20*100:.0f}%，当前无候选形态，空仓观察。"
+        if pct_ma20 < 0.15:
+            body = f"{trade_date} 站上MA20仅 {pct_ma20*100:.1f}% (<15%极端冰点闸门)，暂停新开仓，空仓观望。"
+        else:
+            body = f"{trade_date} 站上MA20 {pct_ma20*100:.0f}%，当前无候选形态，空仓观察。"
     else:
         lines = [f"{trade_date} 站上MA20 {pct_ma20*100:.0f}% (前{min(len(rows), 6)}只):"]
         for sym, name, tags_raw, score, px, stop in rows[:6]:
@@ -385,17 +389,19 @@ def push_urgent_stop_loss_bark(db) -> bool:
                 FROM daily_bars
             )
             SELECT
-                p.trade_date, p.symbol, s.name, p.next_open, p.struct_stop,
-                lb.last_close, lb.last_dt, p.exit_status
+                p.trade_date, p.symbol, s.name, p.next_open,
+                COALESCE(p.effective_stop, p.struct_stop) AS active_stop,
+                lb.last_close, lb.last_dt, p.exit_status, COALESCE(p.be_armed, FALSE) AS be_armed
             FROM daily_picks p
             JOIN stock_basic s ON p.symbol = s.symbol
             LEFT JOIN latest_bar lb ON p.symbol = lb.symbol AND lb.rn = 1
             WHERE p.trade_date >= ?
               AND p.open_verdict = 'BUY_OK'
-              AND p.struct_stop IS NOT NULL AND p.struct_stop > 0
+              AND COALESCE(p.effective_stop, p.struct_stop) IS NOT NULL
+              AND COALESCE(p.effective_stop, p.struct_stop) > 0
               AND (
                   p.exit_status = 'SL_NEXT_OPEN'
-                  OR (p.exit_status = 'HOLDING' AND lb.last_close IS NOT NULL AND lb.last_close <= p.struct_stop)
+                  OR (p.exit_status = 'HOLDING' AND lb.last_close IS NOT NULL AND lb.last_close <= COALESCE(p.effective_stop, p.struct_stop))
               )
             ORDER BY p.trade_date DESC
             """,
@@ -405,17 +411,23 @@ def push_urgent_stop_loss_bark(db) -> bool:
     if not rows:
         return False
 
-    title = f"🚨【09:26紧急止损】{len(rows)} 只已破止损·开盘市价平"
-    lines = ["以下持仓昨日收盘已跌破止损位，今早09:30开盘无条件止损："]
+    has_sl = any(not bool(r[8]) for r in rows)
+    title = (
+        f"🚨【09:26紧急止损】{len(rows)} 只已破止损·开盘市价平"
+        if has_sl
+        else f"🛡️【09:26保本止盈】{len(rows)} 只破保本线·开盘平仓"
+    )
+    lines = ["以下持仓昨日收盘已跌破止损/保本线，今早09:30开盘无条件平仓："]
     tr_list = []
-    for sig_d, sym, name, entry_px, stop_px, last_cl, last_dt, ex_st in rows[:10]:
+    for sig_d, sym, name, entry_px, stop_px, last_cl, last_dt, ex_st, be_armed in rows[:10]:
         code = sym.split(".")[0]
         ref_px = last_cl if last_cl is not None else entry_px
-        pnl_str = f" (浮亏{(last_cl / entry_px - 1) * 100:+.1f}%)" if (entry_px and last_cl) else ""
-        lines.append(f"🛑 {name}({code}) 信号日{sig_d} 止损{stop_px:.2f} 昨收{ref_px:.2f}{pnl_str}")
+        pnl_str = f" (浮盈{(last_cl / entry_px - 1) * 100:+.1f}%)" if (entry_px and last_cl) else ""
+        icon = "🛡️保本线" if be_armed else "🛑止损线"
+        lines.append(f"{icon} {name}({code}) 信号日{sig_d} 阈值{stop_px:.2f} 昨收{ref_px:.2f}{pnl_str}")
         tr_list.append(
             f"<tr style='border-bottom:1px solid #fecaca;'>"
-            f"<td style='padding:6px 4px;'><b>{html.escape(name)}</b><br><small style='color:#64748b;'>{code} · {sig_d}</small></td>"
+            f"<td style='padding:6px 4px;'><b>{html.escape(name)}</b><br><small style='color:#64748b;'>{code} · {sig_d} · {icon}</small></td>"
             f"<td style='padding:6px 4px;text-align:right;color:#dc2626;font-weight:700;'>{stop_px:.2f}</td>"
             f"<td style='padding:6px 4px;text-align:right;'>{ref_px:.2f}{pnl_str}</td>"
             f"</tr>"

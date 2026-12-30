@@ -122,6 +122,8 @@ CREATE TABLE IF NOT EXISTS daily_picks (
     exit_status         VARCHAR,
     exit_date           DATE,
     exit_ret            DOUBLE,
+    be_armed            BOOLEAN DEFAULT FALSE,
+    effective_stop      DOUBLE,
     live_price          DOUBLE,
     live_pct            DOUBLE,
     live_updated_at     TIMESTAMP,
@@ -172,10 +174,12 @@ CREATE TABLE IF NOT EXISTS stock_fundamentals (
     holder_chg_pct  DOUBLE,
     gdhs_ann_date   DATE,
     roe             DOUBLE,
+    roe_ann         DOUBLE,
     bps             DOUBLE,
     profit_yoy      DOUBLE,
     gross_margin    DOUBLE,
     industry        VARCHAR,
+    yjbb_report_date DATE,
     yjbb_ann_date   DATE,
     updated_at      TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

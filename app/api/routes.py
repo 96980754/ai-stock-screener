@@ -161,7 +161,7 @@ def get_signals(
                 p.symbol,
                 s.name,
                 s.board,
-                s.sector_name,
+                COALESCE(NULLIF(sf.industry, ''), s.sector_name) AS sector_name,
                 s.risk_flags,
                 b.close,
                 b.pct_chg,
@@ -185,9 +185,11 @@ def get_signals(
                 sf.holders,
                 sf.holder_chg_pct,
                 sf.roe,
+                sf.roe_ann,
                 sf.bps,
                 sf.profit_yoy,
                 sf.gdhs_ann_date,
+                sf.yjbb_report_date,
                 sf.yjbb_ann_date,
                 (f.symbol IS NOT NULL) AS is_favorited,
                 f.note AS favorite_note
@@ -234,7 +236,10 @@ def get_signals(
         bps_v = item.get("bps")
         cls_v = item.get("close")
         item["pb"] = round(float(cls_v) / float(bps_v), 2) if (cls_v and bps_v and float(bps_v) > 0.1) else None
+        from app.engine.sectors import normalize_sector_sw1
+        item["sector_sw1"] = normalize_sector_sw1(item.get("sector_name"))
         item["gdhs_ann_date"] = str(item["gdhs_ann_date"]) if item.get("gdhs_ann_date") else None
+        item["yjbb_report_date"] = str(item["yjbb_report_date"]) if item.get("yjbb_report_date") else None
         item["yjbb_ann_date"] = str(item["yjbb_ann_date"]) if item.get("yjbb_ann_date") else None
 
         tag_counts["ALL"] += 1
@@ -433,9 +438,10 @@ def get_kline(
     with db_manager.cursor() as cur:
         stock_row = cur.execute(
             """
-            SELECT s.symbol, s.name, s.board, s.sector_name, s.float_mkt_cap, s.risk_flags,
-                   sf.holders, sf.holder_chg_pct, sf.roe, sf.bps, sf.profit_yoy,
-                   sf.gdhs_ann_date, sf.yjbb_ann_date,
+            SELECT s.symbol, s.name, s.board, COALESCE(NULLIF(sf.industry, ''), s.sector_name) AS sector_name,
+                   s.float_mkt_cap, s.risk_flags,
+                   sf.holders, sf.holder_chg_pct, sf.roe, sf.roe_ann, sf.bps, sf.profit_yoy,
+                   sf.gdhs_ann_date, sf.yjbb_report_date, sf.yjbb_ann_date,
                    (f.symbol IS NOT NULL) AS is_favorited, f.note AS favorite_note
             FROM stock_basic s
             LEFT JOIN stock_fundamentals sf ON s.symbol = sf.symbol
@@ -451,6 +457,7 @@ def get_kline(
         stock_info["risk_flags"] = _parse_json(stock_info["risk_flags"], [])
         stock_info["is_favorited"] = bool(stock_info["is_favorited"])
         stock_info["gdhs_ann_date"] = str(stock_info["gdhs_ann_date"]) if stock_info.get("gdhs_ann_date") else None
+        stock_info["yjbb_report_date"] = str(stock_info["yjbb_report_date"]) if stock_info.get("yjbb_report_date") else None
         stock_info["yjbb_ann_date"] = str(stock_info["yjbb_ann_date"]) if stock_info.get("yjbb_ann_date") else None
 
         bar_rows = cur.execute(
@@ -788,9 +795,12 @@ def _format_tracking_row(cols: list[str], row: tuple) -> dict[str, Any]:
 
     ex_st = it.get("exit_status") or ("PENDING" if it["next_trade_date"] is None else "HOLDING")
     it["exit_status"] = ex_st
+    it["be_armed"] = bool(it.get("be_armed"))
     ex_d_slash = it["exit_date"].replace("-", "/") if it["exit_date"] else None
     if ex_st == "TP_HIT" and ex_d_slash:
         it["exit_label"] = f"{ex_d_slash} 达止盈位"
+    elif ex_st == "BE_HIT" and ex_d_slash:
+        it["exit_label"] = f"{ex_d_slash} 保本止盈"
     elif ex_st == "SL_HIT" and ex_d_slash:
         it["exit_label"] = f"{ex_d_slash} 达止损位"
     elif ex_st == "TIME_EXIT" and ex_d_slash:
@@ -800,7 +810,7 @@ def _format_tracking_row(cols: list[str], row: tuple) -> dict[str, Any]:
     elif ex_st == "SKIPPED":
         it["exit_label"] = "未触发·已跳过"
     elif ex_st == "HOLDING":
-        it["exit_label"] = "持有中"
+        it["exit_label"] = "🛡️ 保本持有中" if it["be_armed"] else "持有中"
     else:
         it["exit_label"] = "待开盘"
     return it
@@ -850,16 +860,19 @@ def get_tracking_overview(
                 FROM daily_bars
             )
             SELECT
-                p.trade_date, p.symbol, s.name, s.sector_name,
+                p.trade_date, p.symbol, s.name,
+                COALESCE(NULLIF(sf.industry, ''), s.sector_name) AS sector_name,
                 p.tags, p.total_score, p.close_at_signal, p.struct_stop, p.take_profit,
                 p.next_trade_date, p.next_open, p.next_open_pct,
                 p.open_verdict, p.open_verdict_reason, p.open_stop_dist_pct,
                 p.ret_1d, p.ret_3d, p.ret_5d, p.max_up_5d, p.hit_stop_5d,
                 p.exit_status, p.exit_date, p.exit_ret,
+                p.be_armed, p.effective_stop,
                 p.live_price, p.live_pct, p.live_updated_at,
                 lb.latest_close, lb.latest_bar_date
             FROM daily_picks p
             JOIN stock_basic s ON p.symbol = s.symbol
+            LEFT JOIN stock_fundamentals sf ON p.symbol = sf.symbol
             LEFT JOIN latest_bar lb ON p.symbol = lb.symbol AND lb.rn = 1
             WHERE p.trade_date >= ?
             ORDER BY p.trade_date DESC, p.total_score DESC
@@ -874,7 +887,7 @@ def get_tracking_overview(
         sig_px = it.get("close_at_signal")
         lat_px = it.pop("latest_close", None)
         lat_dt = it.pop("latest_bar_date", None)
-        is_closed = it["exit_status"] in ("TP_HIT", "SL_HIT", "TIME_EXIT", "SKIPPED")
+        is_closed = it["exit_status"] in ("TP_HIT", "BE_HIT", "SL_HIT", "TIME_EXIT", "SKIPPED")
         it["is_closed"] = is_closed
         if it["exit_status"] == "SKIPPED":
             it["ret_since_signal"] = None
@@ -938,8 +951,9 @@ def get_tracking_overview(
     avg3, wr3 = _agg(r3_vals)
     avg5, wr5 = _agg(r5_vals)
     hit_stop_rate = round(sum(1 for s in stop_vals if s) / len(stop_vals) * 100.0, 1) if stop_vals else None
-    tracked_exits = [x for x in hist if x["exit_status"] in ("TP_HIT", "SL_HIT", "TIME_EXIT", "HOLDING", "SL_NEXT_OPEN")]
+    tracked_exits = [x for x in hist if x["exit_status"] in ("TP_HIT", "BE_HIT", "SL_HIT", "TIME_EXIT", "HOLDING", "SL_NEXT_OPEN")]
     tp_hit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "TP_HIT")
+    be_hit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "BE_HIT")
     sl_hit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "SL_HIT")
     time_exit_cnt = sum(1 for x in tracked_exits if x["exit_status"] == "TIME_EXIT")
     holding_cnt = sum(1 for x in hist if x["exit_status"] in ("HOLDING", "SL_NEXT_OPEN"))
@@ -979,6 +993,7 @@ def get_tracking_overview(
             "win_rate_5d": wr5,
             "hit_stop_rate": hit_stop_rate,
             "tp_hit_count": tp_hit_cnt,
+            "be_hit_count": be_hit_cnt,
             "sl_hit_count": sl_hit_cnt,
             "time_exit_count": time_exit_cnt,
             "tp_hit_rate": tp_hit_rate,

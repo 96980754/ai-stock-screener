@@ -8,6 +8,7 @@ import pandas as pd
 from app.config import settings
 from app.db import DuckDBManager, db_manager
 from app.engine.indicators import compute_stock_fsm
+from app.engine.sectors import annualize_roe, normalize_sector_sw1
 
 
 def compute_market_regime(trade_date: dt.date, db: DuckDBManager = db_manager) -> tuple[str, float]:
@@ -107,7 +108,8 @@ def compute_take_profit(
     struct_stop: float | None,
     tags: list[str] | str | None = None,
 ) -> float:
-    """Compute target take-profit price: +10% for LOW_VOL_VALUE, 1.8R for DIV_BOTTOM, 2.2R for N_PULLBACK."""
+    """Compute target take-profit price: +15% for LOW_VOL_VALUE (2.5R w/ +6% EOD breakeven),
+    1.8R for DIV_BOTTOM, 2.2R for N_PULLBACK."""
     if close <= 0:
         return 0.0
     if isinstance(tags, str):
@@ -119,7 +121,7 @@ def compute_take_profit(
         tag_list = list(tags or [])
 
     if "LOW_VOL_VALUE" in tag_list:
-        return round(close * 1.10, 3)
+        return round(close * 1.15, 3)
 
     is_pullback = "N_PULLBACK" in tag_list
     risk = (close - struct_stop) if (struct_stop and 0 < struct_stop < close) else close * 0.04
@@ -240,7 +242,10 @@ def run_screening_funnel(
                 COALESCE(cf.lhb_inst_net_buy, 0.0) AS lhb_inst_net_buy,
                 sf.holder_chg_pct,
                 sf.roe,
-                sf.bps
+                sf.roe_ann,
+                sf.bps,
+                sf.industry AS fund_industry,
+                sf.yjbb_report_date
             FROM daily_bars b
             JOIN stock_basic s ON b.symbol = s.symbol
             JOIN daily_indicators i ON b.symbol = i.symbol AND b.trade_date = i.trade_date
@@ -332,12 +337,22 @@ def run_screening_funnel(
         ma60 = float(row["ma60"]) if pd.notna(row["ma60"]) else 0.0
         pass_trend = bool(row["pass_trend"]) if pd.notna(row["pass_trend"]) else False
         is_bypass = (bool(row["is_emotion_bypass"]) if pd.notna(row["is_emotion_bypass"]) else False) and not pass_trend
-        sector_name = str(row["sector_name"] or "")
-        in_top_sector = sector_name in top_sector_names
+        sector_name = str(row.get("fund_industry") or row["sector_name"] or "").strip()
+        sector_sw1 = normalize_sector_sw1(sector_name)
+        in_top_sector = sector_name in top_sector_names or (
+            bool(sector_sw1) and any(normalize_sector_sw1(ts) == sector_sw1 for ts in top_sector_names)
+        )
 
         bps_val = float(row["bps"]) if (row.get("bps") is not None and pd.notna(row["bps"])) else np.nan
         pb_val = (close / bps_val) if (np.isfinite(bps_val) and bps_val > 0.1) else np.nan
-        roe_val = float(row["roe"]) if (row.get("roe") is not None and pd.notna(row["roe"])) else np.nan
+        roe_raw = float(row["roe"]) if (row.get("roe") is not None and pd.notna(row["roe"])) else np.nan
+        if row.get("roe_ann") is not None and pd.notna(row["roe_ann"]):
+            roe_val = float(row["roe_ann"])
+        elif np.isfinite(roe_raw):
+            ann_calc = annualize_roe(roe_raw, row.get("yjbb_report_date"))
+            roe_val = float(ann_calc) if ann_calc is not None else roe_raw
+        else:
+            roe_val = np.nan
         hc_val = float(row["holder_chg_pct"]) if (row.get("holder_chg_pct") is not None and pd.notna(row["holder_chg_pct"])) else np.nan
         vol20 = np.nan
         if len(closes_arr) >= 21:
@@ -355,7 +370,9 @@ def run_screening_funnel(
         lv_score: float | None = None
         struct_stop = _clamp_struct_stop(close, low_p * 0.985)
 
-        # Primary Strategy (Track 1): LOW_VOL_VALUE (💎 低波价值回踩 — 4年验证: 胜率52.1%, MDD -5.1%, 夏普+1.82, 首日闷杀仅1.7%)
+        # Primary Strategy (Track 1): LOW_VOL_VALUE (💎 相对低波价值回踩 — 9年跨周期验证: 2018-2026)
+        # Uses annualized ROE > 10% (eliminates Q1 May-Oct drought), SW1 unified sector dedup,
+        # 5-trading-day symbol cooldown, -6% SL / +6% EOD breakeven / +15% TP / T+15 time exit.
         if (
             len(closes_arr) >= 60
             and row["limit_status"] == "NONE"
@@ -363,7 +380,7 @@ def run_screening_funnel(
             and np.isfinite(pb_val)
             and 0.0 < pb_val <= 2.5
             and np.isfinite(roe_val)
-            and roe_val > 8.0
+            and roe_val > 10.0
             and np.isfinite(hc_val)
             and hc_val < 0.0
             and ma60 > 0
@@ -378,7 +395,7 @@ def run_screening_funnel(
             and close >= open_p
         ):
             sc_pb = max(0.0, (2.5 - pb_val) / 2.5) * 30.0
-            sc_roe = min(1.0, max(0.0, (roe_val - 8.0) / 12.0)) * 25.0
+            sc_roe = min(1.0, max(0.0, (roe_val - 10.0) / 12.0)) * 25.0
             sc_vol = max(0.0, (2.6 - vol20) / 2.6) * 20.0
             sc_hc = min(15.0, abs(hc_val) * 0.75)
             sc_vr = max(0.0, min(1.0, (0.95 - vol_ratio) / 0.50)) * 10.0
@@ -386,8 +403,8 @@ def run_screening_funnel(
             struct_stop = round(close * 0.94, 3)
 
             reason = (
-                f"💎 相对低波价值回踩MA20({ma20:.2f})：PB {pb_val:.2f}、ROE {roe_val:.1f}%、"
-                f"20日日波动{vol20:.2f}%、户数{hc_val:+.1f}%、量比{vol_ratio:.2f}，风控-6%/+10%"
+                f"💎 相对低波价值回踩MA20({ma20:.2f})：PB {pb_val:.2f}、年化ROE {roe_val:.1f}%、"
+                f"20日日波动{vol20:.2f}%、户数{hc_val:+.1f}%、量比{vol_ratio:.2f}，风控-6%/+6%保本/+15%止盈"
             )
             matched_tags.append("LOW_VOL_VALUE")
             matched_reasons.append(reason)
@@ -400,17 +417,17 @@ def run_screening_funnel(
                 "trigger_reason": reason,
                 "meta": json.dumps({
                     "pb": round(pb_val, 2),
-                    "roe": round(roe_val, 1),
+                    "roe_ann": round(roe_val, 1),
+                    "roe_raw": round(roe_raw, 1) if np.isfinite(roe_raw) else None,
                     "vol20": round(vol20, 2),
                     "holder_chg_pct": round(hc_val, 1),
                     "vol_ratio": round(vol_ratio, 2),
+                    "sector_sw1": sector_sw1,
                     "struct_stop": struct_stop,
                 }),
             })
 
         # Track 2 (DIV_BOTTOM & N_PULLBACK) is shut down permanently in live production
-        # (4-year 0.35% friction proof: Track 2 -5.9% / MDD -47.1% / 12.8% day-1 crash vs
-        #  pure Track 1 LOW_VOL_VALUE +47.4% / MDD -6.8% / 1.7% day-1 crash).
         if not matched_tags:
             continue
 
@@ -419,9 +436,13 @@ def run_screening_funnel(
             matched_tags.append("LOW_LIQ")
             matched_reasons.append(f"成交额{amount/1e8:.2f}亿(1~1.5亿区间)，建议仓位打8折")
 
+        if is_panic_day:
+            matched_tags.append("PANIC_THROTTLE")
+            matched_reasons.append("大盘恐慌日(普跌>72%或涨家数<1200)：当日限速最多输出2只")
+
         bonus_score = 0.0
         if in_top_sector:
-            rank = top_sector_names[sector_name]
+            rank = top_sector_names.get(sector_name, 1)
             matched_tags.append("TOP_SECTOR")
             matched_reasons.append(f"所属[{sector_name}]为强势行业第{rank}")
 
@@ -442,6 +463,7 @@ def run_screening_funnel(
             "trade_date": trade_date,
             "symbol": sym,
             "sector_name": sector_name,
+            "sector_sw1": sector_sw1,
             "lv_score": lv_score,
             "funnel_stage": 4 if (lv_score is not None or in_top_sector) else 3,
             "is_bypass_trend": is_bypass,
@@ -459,20 +481,52 @@ def run_screening_funnel(
             "ret_5d": None,
         })
 
-    # Pure Track 1 Selection: LOW_VOL_VALUE sorted by lv_score desc, max 1 per sector, up to 5 picks/day
+    # Query 5-trading-day symbol cooldown + currently active HOLDING/SL_NEXT_OPEN symbols
+    cooldown_syms: set[str] = set()
+    with db.cursor() as cur:
+        cd_rows = cur.execute(
+            """
+            WITH recent_days AS (
+                SELECT DISTINCT trade_date
+                FROM daily_bars
+                WHERE trade_date < ?
+                ORDER BY trade_date DESC
+                LIMIT 5
+            )
+            SELECT DISTINCT symbol
+            FROM daily_picks
+            WHERE trade_date IN (SELECT trade_date FROM recent_days)
+               OR (trade_date < ? AND exit_status IN ('HOLDING', 'SL_NEXT_OPEN'))
+            """,
+            [trade_date, trade_date],
+        ).fetchall()
+        cooldown_syms = {r[0] for r in cd_rows if r and r[0]}
+
+    # Pure Track 1 Selection (9-year OOS+IS validated):
+    # - Extreme-ice pause: pct_above_ma20 < 15% -> pause new entries (cap = 0)
+    # - Panic-day throttle: is_panic_day -> cap = 2
+    # - Normal quality cap: max 3 picks/day (drops weak cluster-day ranks 4-5)
+    # - Shenwan Level-1 dedup: max 1 per broad SW1 industry
+    # - 5-trading-day symbol cooldown + skip active HOLDING symbols
+    extreme_ice_pause = pct_above_ma20 < 0.15
+    lv_cap = 0 if extreme_ice_pause else min(3, max_picks_per_day)
+    if is_panic_day and lv_cap > 2:
+        lv_cap = 2
+
     final_picks: list[dict] = []
-    if raw_picks:
+    if raw_picks and lv_cap > 0:
         lv_cands = [p for p in raw_picks if p["lv_score"] is not None]
         lv_cands.sort(key=lambda r: r["lv_score"], reverse=True)
         lv_sec_counts: dict[str, int] = {}
-        lv_cap = min(5, max_picks_per_day)
         for p in lv_cands:
-            sec = p["sector_name"]
-            if sec and lv_sec_counts.get(sec, 0) >= 1:
+            if p["symbol"] in cooldown_syms:
                 continue
-            if sec:
-                lv_sec_counts[sec] = lv_sec_counts.get(sec, 0) + 1
-            p_clean = {k: v for k, v in p.items() if k not in ("sector_name", "lv_score")}
+            sec_key = p["sector_sw1"] or p["sector_name"]
+            if sec_key and lv_sec_counts.get(sec_key, 0) >= 1:
+                continue
+            if sec_key:
+                lv_sec_counts[sec_key] = lv_sec_counts.get(sec_key, 0) + 1
+            p_clean = {k: v for k, v in p.items() if k not in ("sector_name", "sector_sw1", "lv_score")}
             final_picks.append(p_clean)
             if len(final_picks) >= lv_cap:
                 break
@@ -509,6 +563,10 @@ def run_screening_funnel(
     return {
         "regime": regime,
         "pct_above_ma20": pct_above_ma20,
+        "is_panic_day": is_panic_day,
+        "extreme_ice_pause": extreme_ice_pause,
+        "daily_cap": lv_cap,
+        "cooldown_skipped": len(cooldown_syms),
         "layer2": int(len(candidates)),
         "layer3": len(atomic_signals),
         "picks": len(final_picks),

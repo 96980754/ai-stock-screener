@@ -21,11 +21,11 @@
           <small v-if="favoritesCount != null">({{ favoritesCount }})</small>
         </button>
       </div>
-      <div class="portfolio-guard" title="已下线次轨底背离/N回踩，仅保留4年验证主轨💎相对低波(20日日波动≤2.6%，约年化≤41%)；总持仓≤6槽、单日新开≤3只、每行业≤1只；1R=总资金1%(单票≤20%)；T+1破止损次日09:26红色强平告警">
-        <span>🛡️ 仅💎主轨</span>
-        <span>槽位≤6·行业≤1</span>
-        <span>1R=1%·≤20%</span>
-        <span>09:26破位强警</span>
+      <div class="portfolio-guard" title="9年跨周期(2018-2026)验证主轨💎低波价值：年化ROE>10%、申万一级≤1只、5日同股冷却、每日≤3只(宽度<15%暂停/恐慌日≤2)；总持仓≤6槽；风控 -6%止损 / +6%收盘抬至保本 / +15%止盈 / T+15到期">
+        <span>🛡️ 💎主轨≤3只/日</span>
+        <span>申万一级≤1·5日冷却</span>
+        <span>-6%/+6%保本/+15%</span>
+        <span>冰点&lt;15%暂停</span>
       </div>
     </div>
 
@@ -76,14 +76,18 @@
             </span>
           </span>
         </div>
-        <div class="row-fund" v-if="item.holder_chg_pct != null || item.roe != null || item.pb != null">
+        <div class="row-fund" v-if="item.holder_chg_pct != null || item.roe_ann != null || item.roe != null || item.pb != null">
           <span
             v-if="item.holder_chg_pct != null"
             class="fund-chip"
             :class="item.holder_chg_pct < 0 ? 'fund-good' : 'fund-warn'"
             :title="`最新股东户数变动 (${item.gdhs_ann_date || ''})：负数代表筹码集中`"
           >户{{ item.holder_chg_pct > 0 ? '+' : '' }}{{ item.holder_chg_pct.toFixed(1) }}%</span>
-          <span v-if="item.roe != null" class="fund-chip" :title="`最新净资产收益率 ROE (${item.yjbb_ann_date || ''})`">ROE {{ item.roe.toFixed(1) }}%</span>
+          <span
+            v-if="item.roe_ann != null || item.roe != null"
+            class="fund-chip"
+            :title="item.roe_ann != null ? `年化ROE ${item.roe_ann.toFixed(1)}% (报告期 ${item.yjbb_report_date || ''} 原始ROE ${item.roe?.toFixed(1) ?? '--'}%)` : `最新净资产收益率 ROE (${item.yjbb_ann_date || ''})`"
+          >{{ item.roe_ann != null ? '年化ROE' : 'ROE' }} {{ (item.roe_ann ?? item.roe).toFixed(1) }}%</span>
           <span v-if="item.pb != null" class="fund-chip" :class="item.pb <= 2 ? 'fund-good' : ''" :title="`动态市净率 PB`">PB {{ item.pb.toFixed(1) }}</span>
         </div>
       </div>
@@ -112,6 +116,7 @@ const tagLabels = {
 const tagHotkeys = { ALL: '按1', LOW_VOL_VALUE: '按2' }
 const tagShort = {
   LOW_VOL_VALUE: '💎低波价值',
+  PANIC_THROTTLE: '恐慌限速≤2',
   BREAKOUT: '突破', N_PULLBACK: 'N回踩', PULLBACK_MA20: '回踩', BOLL_SQUEEZE: '收口',
   DIV_BOTTOM: '底背离', LOW_LIQ: '低流·8折', TOP_SECTOR: '主线',
   HOLDER_CONC: '筹码集中',
@@ -246,6 +251,7 @@ function rrCls(rr) {
 .tag-div-bottom { background: rgba(245, 158, 11, 0.16); color: #fcd34d; }
 .tag-top-sector { background: rgba(168, 85, 247, 0.18); color: #d8b4fe; }
 .tag-low-liq { background: rgba(148, 163, 184, 0.16); color: #94a3b8; }
+.tag-panic-throttle { background: rgba(239, 68, 68, 0.18); border: 1px solid rgba(248, 113, 113, 0.45); color: #fca5a5; }
 .tag-inst-lhb { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
 .tag-holder-conc { background: rgba(20, 184, 166, 0.2); border: 1px solid rgba(45, 212, 191, 0.45); color: #5eead4; }
 .row-fund { display: flex; gap: 5px; margin-top: 5px; flex-wrap: wrap; align-items: center; }

@@ -251,13 +251,13 @@ def test_backfill_and_tracking_api(tmp_path: Path):
 
 
 def test_low_vol_value_and_defense_blocks_npb(tmp_path):
-    """Verify Track-1 LOW_VOL_VALUE (-6%/+10%, max 1/sector) and DEFENSE blocking N_PULLBACK."""
+    """Verify Track-1 LOW_VOL_VALUE (-6%/+15%, SW1 mixed-taxonomy dedup, AnnROE>10%) and DEFENSE blocking N_PULLBACK."""
     from app.db import DuckDBManager
     from app.engine.funnel import compute_take_profit, run_screening_funnel
     from app.engine.indicators import recompute_indicators
 
-    # 1. Exact +10% TP rule for LOW_VOL_VALUE
-    assert compute_take_profit(10.0, 9.4, ["LOW_VOL_VALUE"]) == 11.0
+    # 1. Exact +15% TP rule for LOW_VOL_VALUE (2.5R with +6% EOD breakeven protection)
+    assert compute_take_profit(10.0, 9.4, ["LOW_VOL_VALUE"]) == 11.5
 
     mgr = DuckDBManager(db_path=tmp_path / "funnel_test.duckdb")
     mgr.initialize()
@@ -267,21 +267,22 @@ def test_low_vol_value_and_defense_blocks_npb(tmp_path):
         target_date = dates[-1]
 
         with mgr.transaction() as cur:
-            # 2 same-sector LOW_VOL_VALUE stocks (bank) -> must dedup to max 1 per sector!
-            # 1 N_PULLBACK stock + 4 weak stocks below MA20 -> pushes regime into DEFENSE (<35% above MA20)
+            # 2 same-SW1-sector LOW_VOL_VALUE stocks with MIXED Sina/Eastmoney labels ('金融行业' vs '银行Ⅱ')
+            # -> must collide into SW1 '银行' and dedup to max 1!
+            # 1 N_PULLBACK stock + 7 weak stocks below MA20 -> pushes regime into DEFENSE (3/10 = 30% < 35%)
             stocks = [
-                ("600001.SH", "稳健银行A", "银行", 10.0, 12.0, -8.0),
-                ("600002.SH", "稳健银行B", "银行", 10.0, 10.0, -5.0),
-                ("300001.SZ", "脉冲N回踩", "科技", None, None, None),
-                ("000101.SZ", "弱势股1", "消费", None, None, None),
-                ("000102.SZ", "弱势股2", "消费", None, None, None),
-                ("000103.SZ", "弱势股3", "消费", None, None, None),
-                ("000104.SZ", "弱势股4", "消费", None, None, None),
-                ("000105.SZ", "弱势股5", "消费", None, None, None),
-                ("000106.SZ", "弱势股6", "消费", None, None, None),
-                ("000107.SZ", "弱势股7", "消费", None, None, None),
+                ("600001.SH", "稳健银行A", "金融行业", 10.0, 12.0, 16.0, -8.0),
+                ("600002.SH", "稳健银行B", "银行Ⅱ", 10.0, 10.5, 14.0, -5.0),
+                ("300001.SZ", "脉冲N回踩", "科技", None, None, None, None),
+                ("000101.SZ", "弱势股1", "消费", None, None, None, None),
+                ("000102.SZ", "弱势股2", "消费", None, None, None, None),
+                ("000103.SZ", "弱势股3", "消费", None, None, None, None),
+                ("000104.SZ", "弱势股4", "消费", None, None, None, None),
+                ("000105.SZ", "弱势股5", "消费", None, None, None, None),
+                ("000106.SZ", "弱势股6", "消费", None, None, None, None),
+                ("000107.SZ", "弱势股7", "消费", None, None, None, None),
             ]
-            for sym, name, sec, bps, roe, hchg in stocks:
+            for sym, name, sec, bps, roe, roe_ann, hchg in stocks:
                 cur.execute(
                     """
                     INSERT INTO stock_basic (symbol, name, market, board, sector_name, list_date, is_st, is_delisting)
@@ -292,10 +293,13 @@ def test_low_vol_value_and_defense_blocks_npb(tmp_path):
                 if bps is not None:
                     cur.execute(
                         """
-                        INSERT INTO stock_fundamentals (symbol, holders, holder_chg_pct, gdhs_ann_date, roe, bps, yjbb_ann_date)
-                        VALUES (?, 50000, ?, ?, ?, ?, ?)
+                        INSERT INTO stock_fundamentals (
+                            symbol, holders, holder_chg_pct, gdhs_ann_date,
+                            roe, roe_ann, bps, yjbb_report_date, yjbb_ann_date
+                        )
+                        VALUES (?, 50000, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                        [sym, hchg, dt.date(2026, 11, 1), roe, bps, dt.date(2026, 11, 1)],
+                        [sym, hchg, dt.date(2026, 11, 1), roe, roe_ann, bps, dt.date(2026, 9, 30), dt.date(2026, 11, 1)],
                     )
 
             bars_rows = []
@@ -379,7 +383,52 @@ def test_low_vol_value_and_defense_blocks_npb(tmp_path):
         assert lv_picks[0][0] == "600001.SH"
         close_sig, stop_p, tp_p = lv_picks[0][2], lv_picks[0][3], lv_picks[0][4]
         assert abs(stop_p - round(close_sig * 0.94, 3)) < 1e-6
-        assert abs(tp_p - round(close_sig * 1.10, 3)) < 1e-6
+        assert abs(tp_p - round(close_sig * 1.15, 3)) < 1e-6
+
+        # 2. Verify 5-day cooldown skips 600001.SH when re-running on next trading day (lets 600002.SH take the bank slot!)
+        next_d = target_date + dt.timedelta(days=1)
+        with mgr.transaction() as cur:
+            for sym in [s[0] for s in stocks]:
+                prev_bar = cur.execute(
+                    "SELECT open, high, low, close, volume, amount, pct_chg FROM daily_bars WHERE symbol = ? AND trade_date = ?",
+                    [sym, target_date],
+                ).fetchone()
+                cur.execute(
+                    """
+                    INSERT INTO daily_bars (
+                        symbol, trade_date, open, high, low, close, volume, amount,
+                        pct_chg, turnover_rate, is_suspended, limit_status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1.5, FALSE, 'NONE')
+                    """,
+                    [sym, next_d, *prev_bar],
+                )
+        recompute_indicators(db=mgr)
+        res2 = run_screening_funnel(next_d, db=mgr)
+        assert res2["cooldown_skipped"] >= 1
+        with mgr.cursor() as cur:
+            picks2 = cur.execute("SELECT symbol FROM daily_picks WHERE trade_date = ?", [next_d]).fetchall()
+        assert [p[0] for p in picks2] == ["600002.SH"]
+
+        # 3. Verify extreme-ice pause (<15% above MA20 -> 0 picks!)
+        with mgr.transaction() as cur:
+            for i in range(15):
+                sym = f"0002{i:02d}.SZ"
+                cur.execute(
+                    "INSERT INTO stock_basic (symbol, name, market, board, sector_name, list_date, is_st, is_delisting) VALUES (?, ?, 'SZ', 'MAIN', '消费', ?, FALSE, FALSE)",
+                    [sym, f"冰点股{i}", dt.date(2020, 1, 1)],
+                )
+                cur.execute(
+                    "INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount, is_suspended) VALUES (?, ?, 10, 10.1, 9.8, 9.9, 1000000, 10000000, FALSE)",
+                    [sym, next_d],
+                )
+                cur.execute(
+                    "INSERT INTO daily_indicators (symbol, trade_date, ma20) VALUES (?, ?, 12.0)",
+                    [sym, next_d],
+                )
+        res_ice = run_screening_funnel(next_d, db=mgr)
+        assert res_ice["pct_above_ma20"] < 0.15
+        assert res_ice["extreme_ice_pause"] is True
+        assert res_ice["picks"] == 0
     finally:
         mgr.close()
 
@@ -537,5 +586,81 @@ def test_urgent_stop_loss_bark_alarm(tmp_path: Path, monkeypatch):
         assert captured[0]["sound"] == "alarm"
         assert "凯众股份" in captured[0]["body"]
         assert "紧急止损" in captured[0]["title"]
+    finally:
+        mgr.close()
+
+
+def test_sectors_sw1_and_annualized_roe():
+    """Verify SW1 normalization prevents mixed taxonomy bypass & annualize_roe fixes Q1/H1/Q3 seasonality."""
+    from app.engine.sectors import annualize_roe, normalize_sector_sw1
+
+    assert normalize_sector_sw1("金融行业") == "银行"
+    assert normalize_sector_sw1("银行Ⅱ") == "银行"
+    assert normalize_sector_sw1("农药化肥") == "基础化工"
+    assert normalize_sector_sw1("化工行业") == "基础化工"
+    assert normalize_sector_sw1("化学原料") == "基础化工"
+    assert normalize_sector_sw1("农化制品") == "基础化工"
+    assert normalize_sector_sw1("电力行业") == "公用事业"
+    assert normalize_sector_sw1("电力") == "公用事业"
+
+    # Q1 (3%) -> 12%, H1 (5.5%) -> 11%, Q3 (9%) -> 12%, Annual (12%) -> 12%
+    assert annualize_roe(3.0, dt.date(2026, 3, 31)) == 12.0
+    assert annualize_roe(5.5, dt.date(2026, 6, 30)) == 11.0
+    assert annualize_roe(9.0, dt.date(2026, 9, 30)) == 12.0
+    assert annualize_roe(12.0, dt.date(2026, 12, 31)) == 12.0
+    assert annualize_roe(None, dt.date(2026, 3, 31)) is None
+
+
+def test_zero_lookahead_breakeven_be_hit(tmp_path: Path):
+    """Verify +6% EOD close arms +0.5% breakeven stop for subsequent days and exits as BE_HIT on pullback."""
+    mgr = DuckDBManager(db_path=tmp_path / "be_test.duckdb")
+    mgr.initialize()
+    try:
+        sig_d = dt.date(2026, 12, 1)
+        d1 = dt.date(2026, 12, 2)
+        d2 = dt.date(2026, 12, 3)
+        d3 = dt.date(2026, 12, 4)
+        with mgr.transaction() as cur:
+            cur.execute(
+                "INSERT INTO stock_basic (symbol, name, market, board, sector_name) VALUES ('600900.SH', '长江电力', 'SH', 'MAIN', '电力')"
+            )
+            cur.execute(
+                """
+                INSERT INTO daily_picks (
+                    trade_date, symbol, funnel_stage, tags, reasons,
+                    base_score, bonus_score, total_score, close_at_signal, struct_stop, take_profit
+                ) VALUES (?, '600900.SH', 4, '["LOW_VOL_VALUE"]', '[]', 75, 5, 80, 10.0, 9.4, 11.5)
+                """,
+                [sig_d],
+            )
+            # T+1: open 10.00 (BUY_OK), close 10.20 (+2%) -> BE NOT armed yet
+            # T+2: rallies and closes 10.65 (+6.5% >= +6%!) -> arms BE stop at 10.05 (+0.5%) starting T+3!
+            cur.execute(
+                "INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount) VALUES ('600900.SH', ?, 10.00, 10.30, 9.90, 10.20, 1000000, 10000000)",
+                [d1],
+            )
+            cur.execute(
+                "INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount) VALUES ('600900.SH', ?, 10.25, 10.80, 10.20, 10.65, 1000000, 10500000)",
+                [d2],
+            )
+        backfill_signal_tracking(db=mgr, lookback_days=30)
+        with mgr.cursor() as cur:
+            r2 = cur.execute(
+                "SELECT exit_status, be_armed, effective_stop FROM daily_picks WHERE symbol='600900.SH'"
+            ).fetchone()
+        assert r2 == ("HOLDING", True, 10.05)
+
+        # T+3: pulls back intraday to low 9.95 (crosses raised 10.05 BE stop!) -> closes cleanly as BE_HIT (+0.5%)
+        with mgr.transaction() as cur:
+            cur.execute(
+                "INSERT INTO daily_bars (symbol, trade_date, open, high, low, close, volume, amount) VALUES ('600900.SH', ?, 10.50, 10.55, 9.95, 10.00, 1000000, 10200000)",
+                [d3],
+            )
+        backfill_signal_tracking(db=mgr, lookback_days=30)
+        with mgr.cursor() as cur:
+            r3 = cur.execute(
+                "SELECT exit_status, exit_date, exit_ret, be_armed, effective_stop FROM daily_picks WHERE symbol='600900.SH'"
+            ).fetchone()
+        assert r3 == ("BE_HIT", d3, 0.5, True, 10.05)
     finally:
         mgr.close()

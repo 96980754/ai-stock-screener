@@ -167,10 +167,12 @@ def seed_demo_data(end_date: dt.date | None = None, db: DuckDBManager = db_manag
             "holder_chg_pct": -8.5,
             "gdhs_ann_date": end_date - dt.timedelta(days=15),
             "roe": 11.5 + idx * 0.3,
+            "roe_ann": round((11.5 + idx * 0.3) * 4.0 / 3.0, 2),
             "bps": round(last_close / 1.5, 3),
             "profit_yoy": 18.0,
             "gross_margin": 32.0,
             "industry": stocks_rows[idx]["sector_name"],
+            "yjbb_report_date": dt.date(end_date.year, 9, 30),
             "yjbb_ann_date": end_date - dt.timedelta(days=20),
         })
     fund_df = pd.DataFrame(fund_rows)
@@ -180,14 +182,17 @@ def seed_demo_data(end_date: dt.date | None = None, db: DuckDBManager = db_manag
         cur.execute("""
             INSERT INTO stock_fundamentals (
                 symbol, holders, holder_chg_pct, gdhs_ann_date,
-                roe, bps, profit_yoy, gross_margin, industry, yjbb_ann_date, updated_at
+                roe, roe_ann, bps, profit_yoy, gross_margin, industry,
+                yjbb_report_date, yjbb_ann_date, updated_at
             )
             SELECT *, CURRENT_TIMESTAMP AS updated_at FROM tmp_fund
             ON CONFLICT (symbol) DO UPDATE SET
                 holders = EXCLUDED.holders,
                 holder_chg_pct = EXCLUDED.holder_chg_pct,
                 roe = EXCLUDED.roe,
+                roe_ann = EXCLUDED.roe_ann,
                 bps = EXCLUDED.bps,
+                yjbb_report_date = EXCLUDED.yjbb_report_date,
                 updated_at = EXCLUDED.updated_at
         """)
         cur.unregister("tmp_fund")
